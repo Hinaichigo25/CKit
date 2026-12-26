@@ -1,0 +1,11 @@
+*.exe
+*.dll
+*.o
+*.obj
+*.a
+*.lib
+build/
+native/
+examples/bin/
+tests/bin/
+hina-imui/
