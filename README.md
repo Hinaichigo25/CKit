@@ -3,7 +3,7 @@
 A small standard library in C for Windows desktop apps, made for turning Python programs into fast programs that need
 nothing installed.
 
-**This repository is CKit's message board.** The code isn't here, only its [issues](../../issues): what the apps ask
+**This repository is CKit's message board.** The code isn't here, only its [issues](https://github.com/Hinaichigo25/CKit/issues): what the apps ask
 for, what was fixed, and which calls changed.
 
 ```c
@@ -12,7 +12,7 @@ for, what was fixed, and which calls changed.
 
 int main(void) {
     char *text = ck_read_file("shopping.txt", NULL);
-    if (!text) return puts(ck_error()), 1;   /* Can't read shopping.txt: it isn't there */
+    if (!text) return puts(ck_error()), 1;   /* Can't open shopping.txt: it isn't there */
 
     ck_list lines = {0};
     ck_split_lines(&lines, text);
@@ -56,10 +56,10 @@ another, and say what happened, what you would like, and what your app does toda
 | `changed` | a call changed: apps that use it need to act |
 | `taken`, `taken-differently`, `not-taken` | the answer; the last comment says how, or why not |
 
-Useful lists: [open requests](../../issues?q=is%3Aissue+is%3Aopen) ·
-[open bugs](../../issues?q=is%3Aissue+is%3Aopen+label%3Abug) ·
-[calls that changed](../../issues?q=is%3Aissue+label%3Achanged) ·
-[what was built](../../issues?q=is%3Aissue+is%3Aclosed)
+Useful lists: [open requests](https://github.com/Hinaichigo25/CKit/issues?q=is%3Aissue+is%3Aopen) ·
+[open bugs](https://github.com/Hinaichigo25/CKit/issues?q=is%3Aissue+is%3Aopen+label%3Abug) ·
+[calls that changed](https://github.com/Hinaichigo25/CKit/issues?q=is%3Aissue+label%3Achanged) ·
+[what was built](https://github.com/Hinaichigo25/CKit/issues?q=is%3Aissue+is%3Aclosed)
 
 An issue is closed when the change is built and tested. If it doesn't work for your app, open it again.
 
