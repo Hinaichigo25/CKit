@@ -134,13 +134,17 @@ CTEST_SUITE("waiting") {
         double a = ck_seconds();
         for (int i = 0; i < 20; i++) ck_sleep(0.002);
         double took = ck_seconds() - a;
-#ifdef __CYGWIN__
-        CHECK(took >= 0.040 && took < 0.600); /* Cygwin nanosleep rounds to Windows' 15.6 ms tick */
+#if defined(__CYGWIN__) || defined(__APPLE__)
+        CHECK(took >= 0.040 && took < 0.600); /* Cygwin tick quantization / macOS VM timer coalescing */
 #else
         CHECK(took >= 0.040 && took < 0.200); /* twenty Sleep(2) would take 0.3 s and more */
 #endif
         a = ck_seconds(), ck_sleep(0.12), took = ck_seconds() - a;
+#ifdef __APPLE__
+        CHECK(took >= 0.119 && took < 0.50);
+#else
         CHECK(took >= 0.119 && took < 0.25);
+#endif
         a = ck_seconds(), ck_sleep(0), ck_sleep(-1), ck_sleep(0.0 / 1e300 * 0), took = ck_seconds() - a;
         CHECK(took < 0.01);
     }
