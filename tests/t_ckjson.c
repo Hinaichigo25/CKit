@@ -17,7 +17,7 @@ static const char *again(const char *s) {
     return out.p;
 }
 
-static const pyj_val *read(ck_json *d, const char *s) { return ck_json_read(d, s, strlen(s)); }
+static const pyj_val *read_json(ck_json *d, const char *s) { return ck_json_read(d, s, strlen(s)); }
 
 CTEST_SUITE("values") {
     CTEST("simple values") {
@@ -52,14 +52,14 @@ CTEST_SUITE("values") {
     }
     CTEST("text") {
         ck_json d = {0};
-        CHECK_EQ_STR(ck_json_str(read(&d, "\"\\\"\\\\\\/\\b\\f\\n\\r\\t|\"")), "\"\\/\b\f\n\r\t|");
-        CHECK_EQ_STR(ck_json_str(read(&d, "\"\\u0041\\u00e9\\u3042\\uD83D\\uDE00\"")), "A\xC3\xA9\xE3\x81\x82\xF0\x9F\x98\x80");
-        CHECK_EQ_STR(ck_json_str(read(&d, "\"\\ud83d\\ud83d\\ude00 \\ude00 \\ud83dx \\ud83d\"")),
+        CHECK_EQ_STR(ck_json_str(read_json(&d, "\"\\\"\\\\\\/\\b\\f\\n\\r\\t|\"")), "\"\\/\b\f\n\r\t|");
+        CHECK_EQ_STR(ck_json_str(read_json(&d, "\"\\u0041\\u00e9\\u3042\\uD83D\\uDE00\"")), "A\xC3\xA9\xE3\x81\x82\xF0\x9F\x98\x80");
+        CHECK_EQ_STR(ck_json_str(read_json(&d, "\"\\ud83d\\ud83d\\ude00 \\ude00 \\ud83dx \\ud83d\"")),
                      "\xEF\xBF\xBD\xF0\x9F\x98\x80 \xEF\xBF\xBD \xEF\xBF\xBDx \xEF\xBF\xBD");
-        const pyj_val *v = read(&d, "\"a\\u0000b\"");
+        const pyj_val *v = read_json(&d, "\"a\\u0000b\"");
         CHECK(v && v->u.sval.len == 3 && memcmp(v->u.sval.ptr, "a\0b", 4) == 0);
         static const char *const bad[] = {"\"", "\"a", "\"\\", "\"\\\"", "\"\\u12\"", "\"\\u12g4\"", "\"\\u123", "\"\\x\"", "\"a\nb\"", "\"\\\n\"", "\"\x1F\"", "'a'"};
-        for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) CHECK(!read(&d, bad[i]));
+        for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) CHECK(!read_json(&d, bad[i]));
         ck_json_free(&d);
     }
     CTEST("every text length, with an escape in every place") {
@@ -148,11 +148,11 @@ CTEST_SUITE("documents") {
         ck_json d = {0};
         for (int i = 0; i < 200; i++) {
             char *s = ck_format("{\"n\":%d,\"s\":\"text %d\"}", i, i), *want = ck_format("text %d", i);
-            const pyj_val *v = read(&d, s);
+            const pyj_val *v = read_json(&d, s);
             memset(s, '#', strlen(s)); /* the text is not needed any more */
             CHECK_EQ_INT(ck_json_int(ck_json_get(v, "n"), -1), i);
             CHECK_EQ_STR(ck_json_str(ck_json_get(v, "s")), want);
-            CHECK(!d.error[0] && !read(&d, "[") && d.error[0]);
+            CHECK(!d.error[0] && !read_json(&d, "[") && d.error[0]);
             free(s), free(want);
         }
         ck_json_free(&d);
@@ -180,7 +180,7 @@ CTEST_SUITE("documents") {
     }
     CTEST("a copy outlives the document and can be changed") {
         ck_json d = {0};
-        pyj_val *c = ck_json_copy(read(&d, "{\"a\":[1,\"x\\u0000y\",null],\"e\":[],\"o\":{},\"f\":1.5,\"b\":true}"));
+        pyj_val *c = ck_json_copy(read_json(&d, "{\"a\":[1,\"x\\u0000y\",null],\"e\":[],\"o\":{},\"f\":1.5,\"b\":true}"));
         ck_json_free(&d);
         pyj_object_set(c, "new", pyj_int(5)), pyj_object_set(c, "f", pyj_str("other"));
         pyj_array_push(c->u.obj.entries[1].val, pyj_int(9)), pyj_array_push(c->u.obj.entries[0].val, pyj_int(8));
@@ -191,7 +191,7 @@ CTEST_SUITE("documents") {
     }
     CTEST("looking things up") {
         ck_json d = {0};
-        const pyj_val *v = read(&d, "{\"i\":3,\"f\":2.9,\"s\":\"t\",\"b\":true,\"z\":null,\"a\":[4,5],\"big\":1e300,\"nan\":NaN}");
+        const pyj_val *v = read_json(&d, "{\"i\":3,\"f\":2.9,\"s\":\"t\",\"b\":true,\"z\":null,\"a\":[4,5],\"big\":1e300,\"nan\":NaN}");
         CHECK(ck_json_num(ck_json_get(v, "i"), 0) == 3 && ck_json_num(ck_json_get(v, "f"), 0) == 2.9);
         CHECK(ck_json_num(ck_json_get(v, "s"), -1) == -1 && ck_json_num(ck_json_get(v, "none"), -1) == -1);
         CHECK(ck_json_int(ck_json_get(v, "f"), 0) == 2 && ck_json_int(ck_json_get(v, "big"), -1) == -1 && ck_json_int(ck_json_get(v, "nan"), -1) == -1);

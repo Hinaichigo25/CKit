@@ -1232,8 +1232,11 @@ bool ck_parse_int(const char *s, int64_t min, int64_t max, int64_t *out) {
     unsigned d;
     if (p) p += neg || *p == '+';
     if (!p || *p == '.') return no_number(s, "whole number");
-    for (; (d = (unsigned)(*p - '0')) < 10; p++)
-        over |= __builtin_mul_overflow(v, 10, &v) | __builtin_add_overflow(v, d, &v);
+    for (; (d = (unsigned)(*p - '0')) < 10; p++) {
+        bool mul_over = __builtin_mul_overflow(v, 10, &v);
+        bool add_over = __builtin_add_overflow(v, d, &v);
+        over = over || mul_over || add_over;
+    }
     if (!only_spaces(p)) return no_number(s, "whole number");
     over |= v > (uint64_t)INT64_MAX + neg;
     int64_t x = over ? 0 : (int64_t)(neg ? 0 - v : v);

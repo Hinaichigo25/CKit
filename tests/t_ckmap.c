@@ -1,9 +1,6 @@
 #include "ctest.h"
 #include "ckmap.h"
 
-#include <windows.h>
-#include <psapi.h>
-
 static uint64_t seed = 88172645463325252ull;
 static uint64_t rnd(void) { return seed ^= seed << 13, seed ^= seed >> 7, seed ^= seed << 17; }
 
@@ -133,16 +130,19 @@ CTEST_SUITE("map") {
     CTEST("removed keys give their memory back") {
         ck_map m = {0};
         char k[80];
-        PROCESS_MEMORY_COUNTERS before, after;
-        GetProcessMemoryInfo(GetCurrentProcess(), &before, sizeof before);
+        size_t before = 0, after = 0;
+        ck_memory_now(&before, NULL);
         for (int i = 0; i < 1000000; i++) {
             sprintf(k, "a key of about sixty letters, different every time, number %d", i);
             ck_map_set(&m, k, i);
             ck_map_remove(&m, k);
         }
-        GetProcessMemoryInfo(GetCurrentProcess(), &after, sizeof after);
+        ck_memory_now(&after, NULL);
 #ifndef CKIT_CHECK_MEMORY /* which holds back what was freed */
-        CHECK(after.PagefileUsage < before.PagefileUsage + 10000000);
+        CHECK(after < before + 10000000);
+#else
+        (void)before;
+        (void)after;
 #endif /* all of them together are 64 MB */
         ck_map_free(&m);
     }
