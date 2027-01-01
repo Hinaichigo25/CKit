@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  linux:
+    name: Linux (${{ matrix.cc }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - cc: gcc
+            cxx: g++
+          - cc: clang
+            cxx: clang++
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Build and run portable tests
+        run: |
+          bash tools/runtests.sh --mode full --force \
+            --cmake-arg "-DCMAKE_C_COMPILER=${{ matrix.cc }}" \
+            --cmake-arg "-DCMAKE_CXX_COMPILER=${{ matrix.cxx }}"
+      - name: Build and run sanitizer tests (ASan/UBSan)
+        run: |
+          bash tools/runtests.sh --mode memory --force \
+            --suites base,ckpath,cktime,ckthread,ckparallel,cklog,cksettings,ckhash,ckpack,ckjob,ckjson,pyjson \
+            --cmake-arg "-DCMAKE_C_COMPILER=${{ matrix.cc }}" \
+            --cmake-arg "-DCMAKE_CXX_COMPILER=${{ matrix.cxx }}"
+
+  macos:
+    name: macOS (Apple Silicon Clang)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ninja
+        run: brew install ninja
+      - name: Build and run portable tests
+        run: bash tools/runtests.sh --mode full --force
+      - name: Build and run sanitizer tests (ASan/UBSan)
+        run: |
+          bash tools/runtests.sh --mode memory --force \
+            --suites base,ckpath,cktime,ckthread,ckparallel,cklog,cksettings,ckhash,ckpack,ckjob,ckjson,pyjson
+
+  windows:
+    name: Windows (MinGW GCC)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-cmake
+            mingw-w64-x86_64-ninja
+      - name: Configure and build Tier 1 suites
+        run: |
+          cmake -S . -B build/win-ci -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCKIT_BUILD_NEONSTYLE=OFF
+          cmake --build build/win-ci -j 4 --target \
+            t_base t_ckargs t_ckconfig t_ckcsv t_ckhash t_ckjob t_ckjson \
+            t_cklinalg t_cklog t_ckmap t_ckmath t_ckpack t_ckparallel \
+            t_ckpath t_cksay t_cksearch t_cksettings t_cksort t_ckthread \
+            t_cktime t_ckvec t_pyjson
+      - name: Run Tier 1 suites
+        run: |
+          ctest --test-dir build/win-ci --output-on-failure -j 4 \
+            -R "^(t_base|t_ckargs|t_ckconfig|t_ckcsv|t_ckhash|t_ckjob|t_ckjson|t_cklinalg|t_cklog|t_ckmap|t_ckmath|t_ckpack|t_ckparallel|t_ckpath|t_cksay|t_cksearch|t_cksettings|t_cksort|t_ckthread|t_cktime|t_ckvec|t_pyjson)$"
