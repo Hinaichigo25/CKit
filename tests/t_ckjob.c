@@ -117,8 +117,8 @@ CTEST_SUITE("jobs") {
         ck_job *j = ck_job_start("Slow", steps, &w, NULL);
         ck_sleep(1.2);
         ck_job_state s = ck_job_look(j);
-#ifdef __CYGWIN__
-        CHECK(s.left > 0.3 && s.left < 2.5); /* Cygwin nanosleep quantizes to Windows' 15.6 ms tick */
+#if defined(__CYGWIN__) || defined(__APPLE__)
+        CHECK(s.left > 0.3 && s.left < 2.5); /* Cygwin tick quantization / macOS VM timer coalescing */
 #else
         CHECK(s.left > 0.3 && s.left < 1.5); /* about 0.8 s */
 #endif

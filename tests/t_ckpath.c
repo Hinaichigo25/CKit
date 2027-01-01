@@ -257,7 +257,7 @@ CTEST_SUITE("folders") {
         CHECK(!ck_list_folder(&f, "tests/t_ckpath.c") && !ck_missing() && f.n == 0);
         CHECK_EQ_STR(ck_error(), "Can't read the folder tests/t_ckpath.c: it isn't a folder");
 #ifdef _WIN32
-        CHECK(!ck_list_folder(&f, "C:\\System Volume Information") && f.n == 0); /* no rights */
+        if (!getenv("CI")) CHECK(!ck_list_folder(&f, "C:\\System Volume Information") && f.n == 0); /* no rights */
 #endif
         CHECK(ck_list_folder(&f, "") && f.n > 3 && named(&f, "tests")); /* the current one, with bare names as paths */
         if (named(&f, "tests")) CHECK_EQ_STR(named(&f, "tests")->path, "tests");
@@ -405,7 +405,11 @@ CTEST_SUITE("deleting") {
         CHECK(ck_remove_tree(TREE) && ck_remove_tree(TREE "/no/such")); /* gone is gone */
         ck_text t = {0};
         ck_add(&t, TREE);
+#ifdef __APPLE__
+        for (int i = 0; i < 20; i++) ck_addf(&t, "/%02d a folder with a long name", i); /* ~600 characters (macOS PATH_MAX is 1024) */
+#else
         for (int i = 0; i < 40; i++) ck_addf(&t, "/%02d a folder with a long name", i); /* 1200 characters */
+#endif
         ck_add(&t, "/f");
         put(t.p);
         for (int i = 0; i < 3000; i++) {

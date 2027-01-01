@@ -158,7 +158,7 @@ CTEST_SUITE("search") {
         ck_search_close(NULL);
     }
     CTEST("how fast: 100,000 names") {
-        static const char *const parts[] = {"north", "river", "silver", "garden", "caf\xc3\xa9", "midnight", "station", "electric", "paper", "moon", "stra\xc3\x9f" "e", "winter",
+        static const char *const parts[] = {"north", "river", "silver", "garden", "caf\xc3\xa9", "midnight", "station", "electric", "paper", "moon", "stra\xc3\x9f\x65", "winter",
                                             "restaurant", "blue", "harbour", "echo", "glass", "mountain", "little", "radio", "summer", "velvet", "morning", "window"};
         ck_search *s = ck_search_open();
         uint32_t seed = 1;

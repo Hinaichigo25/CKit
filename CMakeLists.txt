@@ -488,7 +488,11 @@ if(CKIT_BUILD_TESTS)
     endif()
     if(_ckit_has_quadmath)
         add_executable(t_ckmath "${CMAKE_CURRENT_LIST_DIR}/tests/t_ckmath.c")
-        target_link_libraries(t_ckmath PRIVATE ckit::base quadmath) # gcc's 128-bit numbers, for the exact answers
+        if(MINGW)
+            target_link_libraries(t_ckmath PRIVATE ckit::base -static-libgcc -Wl,-Bstatic -lquadmath -Wl,-Bdynamic) # self-contained without libquadmath DLL
+        else()
+            target_link_libraries(t_ckmath PRIVATE ckit::base quadmath) # gcc's 128-bit numbers, for the exact answers
+        endif()
         _ckit_register_test(t_ckmath)
     endif()
 

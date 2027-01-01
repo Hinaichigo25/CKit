@@ -17,7 +17,6 @@ static unsigned short x87_get(void) {
 static void x87_set(unsigned short w) { __asm__ volatile("fldcw %0" : : "m"(w)); }
 #else
 static unsigned short x87_get(void) { return 0; }
-static void x87_set(unsigned short w) { (void)w; }
 #endif
 
 static void work(void *ctx) {

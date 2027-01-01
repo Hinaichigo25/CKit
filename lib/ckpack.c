@@ -732,8 +732,10 @@ bool ck_zip_unpack(ck_zip *z, const char *folder, int64_t max) {
     if (!ck_make_dirs(folder)) return false;
     for (size_t i = 0; i < z->n; i++) {
         char *name = ck_strdup(z->v[i].e.name);
+#ifdef _WIN32
         for (char *c = name; *c; c++)
             if (*c == '/') *c = '\\';
+#endif
         if (z->v[i].e.folder) name[strlen(name) - 1] = 0;
         char *path = ck_join(folder, name);
         bool ok = ck_zip_save(z, i, path);
