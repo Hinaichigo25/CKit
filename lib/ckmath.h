@@ -16,7 +16,10 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#if (defined(__x86_64__) || defined(_M_X64)) && !defined(CK_NO_X86_SIMD)
+#define CK_X86_SIMD 1
 #include <emmintrin.h>
+#endif
 
 #define CK_PI 3.14159265358979323846
 #define CK_TAU 6.28318530717958647693 /* a whole turn, 2 pi */
@@ -129,8 +132,13 @@ static inline double ck_fabs(double x) { return __builtin_fabs(x); }
 static inline float ck_fabsf(float x) { return __builtin_fabsf(x); }
 static inline double ck_copysign(double x, double sign) { return __builtin_copysign(x, sign); }
 static inline float ck_copysignf(float x, float sign) { return __builtin_copysignf(x, sign); }
+#ifdef CK_X86_SIMD
 static inline double ck_sqrt(double x) { return _mm_cvtsd_f64(_mm_sqrt_sd(_mm_setzero_pd(), _mm_set_sd(x))); }
 static inline float ck_sqrtf(float x) { return _mm_cvtss_f32(_mm_sqrt_ss(_mm_set_ss(x))); }
+#else
+static inline double ck_sqrt(double x) { return __builtin_sqrt(x); }
+static inline float ck_sqrtf(float x) { return __builtin_sqrtf(x); }
+#endif
 
 /* The compiler puts these in place, with or without an instruction of their own */
 static inline double ck_trunc(double x) { return __builtin_trunc(x); }
@@ -149,6 +157,7 @@ static inline double ck_round(double x) { return ck_trunc(x + ck_copysign(0x1.ff
 static inline float ck_roundf(float x) { return ck_truncf(x + ck_copysignf(0x1.fffffep-2f, x)); }
 
 /* The same as a whole number. 64 bits, where C's own has 32 on Windows. Too large, or not a number: INT64_MIN. */
+#ifdef CK_X86_SIMD
 static inline int64_t ck_lround(double x) { return _mm_cvttsd_si64(_mm_set_sd(x + ck_copysign(0x1.fffffffffffffp-2, x))); }
 static inline int64_t ck_lroundf(float x) { return _mm_cvttss_si64(_mm_set_ss(x + ck_copysignf(0x1.fffffep-2f, x))); }
 static inline int64_t ck_lrint(double x) { return _mm_cvtsd_si64(_mm_set_sd(x)); }
@@ -171,6 +180,28 @@ static inline float ck_fmaxf(float a, float b) {
     __m128 x = _mm_set_ss(a), y = _mm_set_ss(b), bad = _mm_cmpunord_ss(y, y), m = _mm_max_ss(x, y);
     return _mm_cvtss_f32(_mm_or_ps(_mm_and_ps(bad, x), _mm_andnot_ps(bad, m)));
 }
+#else
+static inline int64_t ck_lround(double x) {
+    double r = ck_round(x);
+    return !(r >= -9223372036854775808.0 && r < 9223372036854775808.0) ? INT64_MIN : (int64_t)r;
+}
+static inline int64_t ck_lroundf(float x) {
+    float r = ck_roundf(x);
+    return !(r >= -9223372036854775808.0f && r < 9223372036854775808.0f) ? INT64_MIN : (int64_t)r;
+}
+static inline int64_t ck_lrint(double x) {
+    double r = ck_rint(x);
+    return !(r >= -9223372036854775808.0 && r < 9223372036854775808.0) ? INT64_MIN : (int64_t)r;
+}
+static inline int64_t ck_lrintf(float x) {
+    float r = ck_rintf(x);
+    return !(r >= -9223372036854775808.0f && r < 9223372036854775808.0f) ? INT64_MIN : (int64_t)r;
+}
+static inline double ck_fmin(double a, double b) { return __builtin_fmin(a, b); }
+static inline double ck_fmax(double a, double b) { return __builtin_fmax(a, b); }
+static inline float ck_fminf(float a, float b) { return __builtin_fminf(a, b); }
+static inline float ck_fmaxf(float a, float b) { return __builtin_fmaxf(a, b); }
+#endif
 static inline double ck_fdim(double a, double b) { return a <= b ? 0 : a - b; } /* how much larger a is, or 0 */
 static inline float ck_fdimf(float a, float b) { return a <= b ? 0 : a - b; }
 
@@ -324,12 +355,25 @@ bool ck_ipow(int64_t base, unsigned power, int64_t *out);
 
 /* A number to one byte of a color: rounded like ck_rint and kept within 0 to 255, also when it is infinite. What is not
    a number gives 0. For a color from 0 to 1, multiply by 255 first. */
+#ifdef CK_X86_SIMD
 static inline uint8_t ck_to_byte(double x) {
     return (uint8_t)_mm_cvtsd_si32(_mm_min_sd(_mm_max_sd(_mm_set_sd(x), _mm_setzero_pd()), _mm_set_sd(255)));
 }
 static inline uint8_t ck_to_bytef(float x) {
     return (uint8_t)_mm_cvtss_si32(_mm_min_ss(_mm_max_ss(_mm_set_ss(x), _mm_setzero_ps()), _mm_set_ss(255)));
 }
+#else
+static inline uint8_t ck_to_byte(double x) {
+    if (!(x > 0)) return 0;
+    if (x >= 255) return 255;
+    return (uint8_t)ck_rint(x);
+}
+static inline uint8_t ck_to_bytef(float x) {
+    if (!(x > 0)) return 0;
+    if (x >= 255) return 255;
+    return (uint8_t)ck_rintf(x);
+}
+#endif
 void ck_to_bytesf(const float *x, uint8_t *out, size_t n); /* the same for a whole row, several at once */
 
 /* ---- Many numbers ---- The sum of none is 0. Their average, spread and middle is not a number. */

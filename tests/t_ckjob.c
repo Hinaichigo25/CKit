@@ -117,7 +117,11 @@ CTEST_SUITE("jobs") {
         ck_job *j = ck_job_start("Slow", steps, &w, NULL);
         ck_sleep(1.2);
         ck_job_state s = ck_job_look(j);
+#ifdef __CYGWIN__
+        CHECK(s.left > 0.3 && s.left < 2.5); /* Cygwin nanosleep quantizes to Windows' 15.6 ms tick */
+#else
         CHECK(s.left > 0.3 && s.left < 1.5); /* about 0.8 s */
+#endif
         CHECK(strstr(ck_job_text(j, text), "%, ") && ck_ends(text, " left"));
         ck_job_free(j);
     }

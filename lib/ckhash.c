@@ -1,7 +1,23 @@
+#ifndef _WIN32
+#ifdef __APPLE__
+#ifndef _DARWIN_C_SOURCE
+#define _DARWIN_C_SOURCE
+#endif
+#else
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+#ifndef _DEFAULT_SOURCE
+#define _DEFAULT_SOURCE
+#endif
+#endif
+#endif
 #include "ckhash.h"
 
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef _WIN32
 #include <windows.h>
 
 #include <bcrypt.h>
@@ -50,6 +66,130 @@ void ck_hash_end(ck_hash *h, uint8_t *out) {
     BCryptDestroyHash(h->h);
     free(h);
 }
+#else
+#include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
+#define CK_HAVE_ARC4RANDOM 1
+#elif defined(__linux__) && defined(__has_include)
+#if __has_include(<sys/random.h>)
+#include <sys/random.h>
+#define CK_HAVE_GETRANDOM 1
+#endif
+#endif
+
+static inline uint32_t rol32(uint32_t x, int n) { return x << n | x >> (32 - n); }
+static inline uint32_t ror32(uint32_t x, int n) { return x >> n | x << (32 - n); }
+static inline uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
+static inline void put_be32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)(v >> 24), p[1] = (uint8_t)(v >> 16), p[2] = (uint8_t)(v >> 8), p[3] = (uint8_t)v; }
+
+struct ck_hash {
+    int kind;
+    uint32_t state[8];
+    uint64_t total;
+    uint8_t buf[64];
+    size_t used;
+};
+
+static void sha1_block(uint32_t s[5], const uint8_t b[64]) {
+    uint32_t w[80];
+    for (int i = 0; i < 16; i++) w[i] = be32(b + i * 4);
+    for (int i = 16; i < 80; i++) w[i] = rol32(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+    uint32_t a = s[0], x = s[1], c = s[2], d = s[3], e = s[4];
+    for (int i = 0; i < 80; i++) {
+        uint32_t f, k;
+        if (i < 20) f = (x & c) | (~x & d), k = 0x5A827999u;
+        else if (i < 40) f = x ^ c ^ d, k = 0x6ED9EBA1u;
+        else if (i < 60) f = (x & c) | (x & d) | (c & d), k = 0x8F1BBCDCu;
+        else f = x ^ c ^ d, k = 0xCA62C1D6u;
+        uint32_t t = rol32(a, 5) + f + e + k + w[i];
+        e = d, d = c, c = rol32(x, 30), x = a, a = t;
+    }
+    s[0] += a, s[1] += x, s[2] += c, s[3] += d, s[4] += e;
+}
+
+static void sha256_block(uint32_t s[8], const uint8_t b[64]) {
+    static const uint32_t k[64] = {
+        0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
+        0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
+        0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
+        0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
+        0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
+        0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
+        0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
+        0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u};
+    uint32_t w[64];
+    for (int i = 0; i < 16; i++) w[i] = be32(b + i * 4);
+    for (int i = 16; i < 64; i++) {
+        uint32_t s0 = ror32(w[i - 15], 7) ^ ror32(w[i - 15], 18) ^ (w[i - 15] >> 3);
+        uint32_t s1 = ror32(w[i - 2], 17) ^ ror32(w[i - 2], 19) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    }
+    uint32_t a = s[0], x = s[1], c = s[2], d = s[3], e = s[4], f = s[5], g = s[6], h = s[7];
+    for (int i = 0; i < 64; i++) {
+        uint32_t S1 = ror32(e, 6) ^ ror32(e, 11) ^ ror32(e, 25);
+        uint32_t ch = (e & f) ^ (~e & g);
+        uint32_t t1 = h + S1 + ch + k[i] + w[i];
+        uint32_t S0 = ror32(a, 2) ^ ror32(a, 13) ^ ror32(a, 22);
+        uint32_t maj = (a & x) ^ (a & c) ^ (x & c);
+        uint32_t t2 = S0 + maj;
+        h = g, g = f, f = e, e = d + t1, d = c, c = x, x = a, a = t1 + t2;
+    }
+    s[0] += a, s[1] += x, s[2] += c, s[3] += d, s[4] += e, s[5] += f, s[6] += g, s[7] += h;
+}
+
+static void compress(ck_hash *h, const uint8_t b[64]) {
+    if (h->kind == CK_SHA256) sha256_block(h->state, b);
+    else sha1_block(h->state, b);
+}
+
+ck_hash *ck_hash_begin(int kind) {
+    ck_hash *h = ck_calloc(1, sizeof *h);
+    h->kind = kind == CK_SHA256 ? CK_SHA256 : CK_SHA1;
+    if (h->kind == CK_SHA256) {
+        static const uint32_t init[8] = {0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au, 0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u};
+        memcpy(h->state, init, sizeof init);
+    } else {
+        static const uint32_t init[5] = {0x67452301u, 0xefcdab89u, 0x98badcfeu, 0x10325476u, 0xc3d2e1f0u};
+        memcpy(h->state, init, sizeof init);
+    }
+    return h;
+}
+
+void ck_hash_add(ck_hash *h, const void *data, size_t len) {
+    const uint8_t *p = data;
+    h->total += (uint64_t)len;
+    if (h->used && h->used + len >= 64) {
+        size_t take = 64 - h->used;
+        memcpy(h->buf + h->used, p, take);
+        compress(h, h->buf);
+        p += take, len -= take, h->used = 0;
+    }
+    while (len >= 64) compress(h, p), p += 64, len -= 64;
+    if (len) memcpy(h->buf + h->used, p, len), h->used += len;
+}
+
+void ck_hash_end(ck_hash *h, uint8_t *out) {
+    if (!h) return;
+    if (out) {
+        uint64_t bits = h->total * 8;
+        h->buf[h->used++] = 0x80;
+        if (h->used > 56) {
+            memset(h->buf + h->used, 0, 64 - h->used);
+            compress(h, h->buf);
+            h->used = 0;
+        }
+        memset(h->buf + h->used, 0, 56 - h->used);
+        put_be32(h->buf + 56, (uint32_t)(bits >> 32));
+        put_be32(h->buf + 60, (uint32_t)bits);
+        compress(h, h->buf);
+        int words = h->kind == CK_SHA256 ? 8 : 5;
+        for (int i = 0; i < words; i++) put_be32(out + i * 4, h->state[i]);
+    }
+    free(h);
+}
+#endif
 
 static void whole(int kind, const void *data, size_t len, uint8_t *out) {
     ck_hash *h = ck_hash_begin(kind);
@@ -141,11 +281,48 @@ void *ck_base64_read(const char *text, size_t *len) {
 /* ---------------------------------------------------------------- secrets */
 
 void ck_secret_bytes(void *out, size_t n) {
+    if (!n) return;
+#ifdef _WIN32
     for (uint8_t *p = out; n;) {
         ULONG k = n > 0x40000000 ? 0x40000000 : (ULONG)n;
         must(BCryptGenRandom(NULL, p, k, BCRYPT_USE_SYSTEM_PREFERRED_RNG), "make random bytes");
         p += k, n -= k;
     }
+#elif defined(CK_HAVE_ARC4RANDOM)
+    arc4random_buf(out, n);
+#else
+    uint8_t *p = out;
+#ifdef CK_HAVE_GETRANDOM
+    while (n) {
+        ssize_t got = getrandom(p, n, 0);
+        if (got > 0) {
+            p += (size_t)got, n -= (size_t)got;
+            continue;
+        }
+        if (got < 0 && errno == EINTR) continue;
+        if (got < 0 && errno == ENOSYS) break; /* older kernel: fall back to /dev/urandom */
+        fprintf(stderr, "could not make random bytes (%s)\n", strerror(errno));
+        abort();
+    }
+    if (!n) return;
+#endif
+    int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        fprintf(stderr, "could not open /dev/urandom (%s)\n", strerror(errno));
+        abort();
+    }
+    while (n) {
+        ssize_t got = read(fd, p, n);
+        if (got > 0) p += (size_t)got, n -= (size_t)got;
+        else if (got < 0 && errno == EINTR) continue;
+        else {
+            close(fd);
+            fprintf(stderr, "could not read /dev/urandom (%s)\n", strerror(errno));
+            abort();
+        }
+    }
+    close(fd);
+#endif
 }
 
 char *ck_secret_text(size_t n) {

@@ -13,6 +13,14 @@
 #include <stdio.h>
 #include <wchar.h>
 
+#if defined(__MINGW32__) && !defined(__clang__)
+#define CK_PRINTF(f, a) __attribute__((format(gnu_printf, f, a)))
+#elif defined(__GNUC__) || defined(__clang__)
+#define CK_PRINTF(f, a) __attribute__((format(printf, f, a)))
+#else
+#define CK_PRINTF(f, a)
+#endif
+
 /* ---- Memory. Running out ends the program with a message, so there is no NULL to check. ---- */
 
 void *ck_alloc(size_t n);
@@ -40,11 +48,11 @@ const char *ck_error(void);  /* "" if nothing failed yet */
 const char *ck_reason(void); /* only the last part, for a small message: "the disk is full". All of it if it has no parts */
 bool ck_missing(void);       /* the last failure was only that the file or folder isn't there */
 /* Leave a reason of your own; gives false, so: return ck_fail("%s has no price", name); */
-bool ck_fail(const char *fmt, ...) __attribute__((format(gnu_printf, 1, 2)));
+bool ck_fail(const char *fmt, ...) CK_PRINTF(1, 2);
 /* The same, followed by ": " and why, which is then what ck_reason gives. */
-bool ck_fail_why(const char *why, const char *fmt, ...) __attribute__((format(gnu_printf, 2, 3)));
-/* The same, followed by ": " and what a Windows error code (GetLastError) means. */
-bool ck_fail_code(unsigned long code, const char *fmt, ...) __attribute__((format(gnu_printf, 2, 3)));
+bool ck_fail_why(const char *why, const char *fmt, ...) CK_PRINTF(2, 3);
+/* The same, followed by ": " and what an OS error code (GetLastError on Windows, errno on POSIX) means. */
+bool ck_fail_code(unsigned long code, const char *fmt, ...) CK_PRINTF(2, 3);
 
 /* ---- Arena: many small pieces that are all freed together. Not for several threads at once. ---- */
 
@@ -79,7 +87,7 @@ void ck_reserve(ck_text *t, size_t extra);
 void ck_add(ck_text *t, const char *s);
 void ck_addn(ck_text *t, const char *s, size_t n); /* s may be part of t itself */
 void ck_addc(ck_text *t, char c);
-void ck_addf(ck_text *t, const char *fmt, ...) __attribute__((format(gnu_printf, 2, 3)));
+void ck_addf(ck_text *t, const char *fmt, ...) CK_PRINTF(2, 3);
 void ck_add_int(ck_text *t, int64_t v);
 void ck_add_fixed(ck_text *t, double v, int places); /* like ck_addf(t, "%.*f", places, v) */
 void ck_add_cp(ck_text *t, uint32_t cp);             /* one character */
@@ -87,7 +95,7 @@ const char *ck_cstr(const ck_text *t);               /* "" while empty */
 char *ck_take(ck_text *t);                           /* the text (caller frees); t is empty again */
 void ck_text_clear(ck_text *t);                      /* empty, but keeps its memory */
 void ck_text_free(ck_text *t);
-char *ck_format(const char *fmt, ...) __attribute__((format(gnu_printf, 1, 2))); /* caller frees */
+char *ck_format(const char *fmt, ...) CK_PRINTF(1, 2); /* caller frees */
 
 /* ---- Time ---- */
 
@@ -131,7 +139,7 @@ char *ck_replace(const char *s, const char *what, const char *with); /* every wh
 
        char name[64];
        if (!CK_FMT(name, "%s (%d)", title, n)) return false;      CK_FMT takes the size from the array itself */
-bool ck_fmt(char *out, size_t cap, const char *fmt, ...) __attribute__((format(gnu_printf, 3, 4)));
+bool ck_fmt(char *out, size_t cap, const char *fmt, ...) CK_PRINTF(3, 4);
 bool ck_copy(char *out, size_t cap, const char *s);
 /* Refuses to compile for a pointer, whose sizeof would be the pointer's size, not the buffer's. */
 #define CK_ARRAY_SIZE_(a) (sizeof(a) + 0 * sizeof(char[1 - 2 * __builtin_types_compatible_p(__typeof__(a), __typeof__(&(a)[0]))]))

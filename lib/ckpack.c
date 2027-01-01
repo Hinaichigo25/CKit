@@ -1,14 +1,27 @@
 /* ckpack.c - see ckpack.h. The formats: RFC 1950 (zlib), 1951 (deflate), 1952 (gzip), and PKWARE's APPNOTE (zip). */
+#ifdef _WIN32
 #define __USE_MINGW_ANSI_STDIO 1
+#else
+#ifdef __APPLE__
+#ifndef _DARWIN_C_SOURCE
+#define _DARWIN_C_SOURCE
+#endif
+#else
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+#endif
+#endif
 #include "ckpack.h"
 
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <windows.h>
 
 #include "ckmap.h"
 #include "ckpath.h"
+#include "ckthread.h"
 #include "cktime.h"
 
 enum { OK, BAD, TOO_BIG, NO_MEMORY };
@@ -286,20 +299,24 @@ uint32_t ck_adler32(uint32_t adler, const void *data, size_t n) {
     return b << 16 | a;
 }
 static uint32_t crc_table[8][256];
-static BOOL CALLBACK make_crc_table(PINIT_ONCE once, PVOID arg, PVOID *out) {
-    (void)once, (void)arg, (void)out;
-    for (uint32_t i = 0; i < 256; i++) {
-        uint32_t c = i;
-        for (int k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320u ^ c >> 1 : c >> 1;
-        crc_table[0][i] = c;
+static atomic_bool crc_ready;
+static ck_lock crc_lock;
+static void make_crc_table(void) {
+    ck_lock_take(&crc_lock);
+    if (!atomic_load_explicit(&crc_ready, memory_order_relaxed)) {
+        for (uint32_t i = 0; i < 256; i++) {
+            uint32_t c = i;
+            for (int k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320u ^ c >> 1 : c >> 1;
+            crc_table[0][i] = c;
+        }
+        for (uint32_t i = 0; i < 256; i++)
+            for (int t = 1; t < 8; t++) crc_table[t][i] = crc_table[0][crc_table[t - 1][i] & 255] ^ crc_table[t - 1][i] >> 8;
+        atomic_store_explicit(&crc_ready, true, memory_order_release);
     }
-    for (uint32_t i = 0; i < 256; i++)
-        for (int t = 1; t < 8; t++) crc_table[t][i] = crc_table[0][crc_table[t - 1][i] & 255] ^ crc_table[t - 1][i] >> 8;
-    return TRUE;
+    ck_lock_give(&crc_lock);
 }
 uint32_t ck_crc32(uint32_t crc, const void *data, size_t n) {
-    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
-    InitOnceExecuteOnce(&once, make_crc_table, NULL, NULL);
+    if (!atomic_load_explicit(&crc_ready, memory_order_acquire)) make_crc_table();
     const uint8_t *p = data;
     uint32_t c = ~crc;
     for (; n >= 8; n -= 8, p += 8) { /* eight bytes a step, each through a table of its own */
@@ -441,20 +458,54 @@ struct ck_zip {
 static bool read_at(ck_zip *z, uint64_t at, void *to, size_t n) {
     if (at > z->len || z->len - at < n) return false;
     if (z->mem) return memcpy(to, z->mem + at, n), true;
+#ifdef _WIN32
     return !_fseeki64(z->f, (int64_t)at, SEEK_SET) && fread(to, 1, n, z->f) == n;
+#else
+    return !fseeko(z->f, (off_t)at, SEEK_SET) && fread(to, 1, n, z->f) == n;
+#endif
 }
 static bool not_zip(ck_zip *z, const char *why) { return ck_fail_why(why, "%s is not a zip file that can be read", z->path); }
+
+static bool is_valid_utf8(const uint8_t *s, size_t n) {
+    for (size_t i = 0; i < n;) {
+        uint8_t c = s[i];
+        if (c < 0x80) { i++; continue; }
+        size_t need = c >= 0xC2 && c < 0xE0 ? 1 : c >= 0xE0 && c < 0xF0 ? 2 : c >= 0xF0 && c < 0xF5 ? 3 : 0;
+        if (!need || i + need >= n) return false;
+        uint32_t cp = c & (0x3Fu >> need);
+        for (size_t k = 1; k <= need; k++) {
+            if ((s[i + k] & 0xC0) != 0x80) return false;
+            cp = cp << 6 | (s[i + k] & 0x3F);
+        }
+        if ((need == 2 && (cp < 0x800 || (cp >= 0xD800 && cp < 0xE000))) || (need == 3 && (cp < 0x10000 || cp > 0x10FFFF))) return false;
+        i += need + 1;
+    }
+    return true;
+}
+
+static const uint16_t cp437[128] = {
+    0x00C7, 0x00FC, 0x00E9, 0x00E2, 0x00E4, 0x00E0, 0x00E5, 0x00E7, 0x00EA, 0x00EB, 0x00E8, 0x00EF, 0x00EE, 0x00EC, 0x00C4, 0x00C5,
+    0x00C9, 0x00E6, 0x00C6, 0x00F4, 0x00F6, 0x00F2, 0x00FB, 0x00F9, 0x00FF, 0x00D6, 0x00DC, 0x00A2, 0x00A3, 0x00A5, 0x20A7, 0x0192,
+    0x00E1, 0x00ED, 0x00F3, 0x00FA, 0x00F1, 0x00D1, 0x00AA, 0x00BA, 0x00BF, 0x2310, 0x00AC, 0x00BD, 0x00BC, 0x00A1, 0x00AB, 0x00BB,
+    0x2591, 0x2592, 0x2593, 0x2502, 0x2524, 0x2561, 0x2562, 0x2556, 0x2555, 0x2563, 0x2551, 0x2557, 0x255D, 0x255C, 0x255B, 0x2510,
+    0x2514, 0x2534, 0x252C, 0x251C, 0x2500, 0x253C, 0x255E, 0x255F, 0x255A, 0x2554, 0x2569, 0x2566, 0x2560, 0x2550, 0x256C, 0x2567,
+    0x2568, 0x2564, 0x2565, 0x2559, 0x2558, 0x2552, 0x2553, 0x256B, 0x256A, 0x2518, 0x250C, 0x2588, 0x2584, 0x258C, 0x2590, 0x2580,
+    0x03B1, 0x00DF, 0x0393, 0x03C0, 0x03A3, 0x03C3, 0x00B5, 0x03C4, 0x03A6, 0x0398, 0x03A9, 0x03B4, 0x221E, 0x03C6, 0x03B5, 0x2229,
+    0x2261, 0x00B1, 0x2265, 0x2264, 0x2320, 0x2321, 0x00F7, 0x2248, 0x00B0, 0x2219, 0x00B7, 0x221A, 0x207F, 0x00B2, 0x25A0, 0x00A0,
+};
 
 /* The name as UTF-8 with /. Zip files say whether a name is UTF-8; many that don't say so are anyway, and the rest
    are in the old DOS letters (code page 437). */
 static char *entry_name(const uint8_t *raw, size_t n, bool says_utf8) {
     char *name = NULL;
-    if (!says_utf8 && n && !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)raw, (int)n, NULL, 0)) {
-        wchar_t *w = ck_alloc((n + 1) * sizeof *w);
-        int k = MultiByteToWideChar(437, 0, (const char *)raw, (int)n, w, (int)n);
-        w[k > 0 ? k : 0] = 0;
-        name = ck_narrow(w);
-        free(w);
+    if (!says_utf8 && n && !is_valid_utf8(raw, n)) {
+        ck_text t = {0};
+        ck_reserve(&t, n * 2);
+        for (size_t i = 0; i < n; i++) {
+            if (raw[i] < 0x80) ck_addc(&t, (char)raw[i]);
+            else ck_add_cp(&t, cp437[raw[i] - 0x80]);
+        }
+        name = ck_take(&t);
     } else {
         name = ck_alloc(n + 1);
         memcpy(name, raw, n), name[n] = 0;
@@ -463,6 +514,17 @@ static char *entry_name(const uint8_t *raw, size_t n, bool says_utf8) {
         if (*c == '\\') *c = '/';
     return name;
 }
+
+static bool ascii_ieq(const char *a, const char *b, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        unsigned char x = (unsigned char)a[i], y = (unsigned char)b[i];
+        if (x >= 'a' && x <= 'z') x -= 32;
+        if (y >= 'a' && y <= 'z') y -= 32;
+        if (x != y) return false;
+    }
+    return true;
+}
+
 /* Whether unpacking it under a folder stays under that folder, and Windows can make a file of that name. */
 static bool safe_name(const char *name) {
     static const char *const devices[] = {"CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
@@ -477,7 +539,7 @@ static bool safe_name(const char *name) {
         size_t stem = 0;
         while (stem < n && part[stem] != '.') stem++;
         for (size_t d = 0; d < sizeof devices / sizeof *devices; d++)
-            if (strlen(devices[d]) == stem && !_strnicmp(part, devices[d], stem)) return false;
+            if (strlen(devices[d]) == stem && ascii_ieq(part, devices[d], stem)) return false;
         part += n + (part[n] == '/');
     }
     return true;

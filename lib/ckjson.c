@@ -1,7 +1,9 @@
 #define __USE_MINGW_ANSI_STDIO 1
 #include "ckjson.h"
 
+#if (defined(__x86_64__) || defined(_M_X64)) && !defined(CK_NO_X86_SIMD)
 #include <emmintrin.h>
+#endif
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -36,6 +38,7 @@ static pyj_val *new_val(reader *r, pyj_kind kind) {
 
 /* The first quote, backslash or control character from p on, or end. */
 static const char *plain(const char *p, const char *end) {
+#if (defined(__x86_64__) || defined(_M_X64)) && !defined(CK_NO_X86_SIMD)
     for (; end - p >= 16; p += 16) {
         __m128i x = _mm_loadu_si128((const __m128i *)p);
         __m128i stop = _mm_or_si128(_mm_or_si128(_mm_cmpeq_epi8(x, _mm_set1_epi8('"')), _mm_cmpeq_epi8(x, _mm_set1_epi8('\\'))),
@@ -43,6 +46,7 @@ static const char *plain(const char *p, const char *end) {
         int bits = _mm_movemask_epi8(stop);
         if (bits) return p + __builtin_ctz((unsigned)bits);
     }
+#endif
     while (p < end && *p != '"' && *p != '\\' && (unsigned char)*p >= 0x20) p++;
     return p;
 }

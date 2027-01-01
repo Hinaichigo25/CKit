@@ -51,10 +51,10 @@ int ck_config_choice(ck_config *c, const char *key, const char *among, int other
    this PC's clock; a date alone is its first second. */
 int64_t ck_config_moment(ck_config *c, const char *key, int64_t otherwise);
 /* The same getters with the key put together as printf does: ck_config_textf(c, "", "folder[%zu].path", i). */
-const char *ck_config_textf(ck_config *c, const char *otherwise, const char *fmt, ...) __attribute__((format(gnu_printf, 3, 4)));
-int64_t ck_config_intf(ck_config *c, int64_t otherwise, const char *fmt, ...) __attribute__((format(gnu_printf, 3, 4)));
-double ck_config_numf(ck_config *c, double otherwise, const char *fmt, ...) __attribute__((format(gnu_printf, 3, 4)));
-bool ck_config_boolf(ck_config *c, bool otherwise, const char *fmt, ...) __attribute__((format(gnu_printf, 3, 4)));
+const char *ck_config_textf(ck_config *c, const char *otherwise, const char *fmt, ...) CK_PRINTF(3, 4);
+int64_t ck_config_intf(ck_config *c, int64_t otherwise, const char *fmt, ...) CK_PRINTF(3, 4);
+double ck_config_numf(ck_config *c, double otherwise, const char *fmt, ...) CK_PRINTF(3, 4);
+bool ck_config_boolf(ck_config *c, bool otherwise, const char *fmt, ...) CK_PRINTF(3, 4);
 
 bool ck_config_has(ck_config *c, const char *key);
 size_t ck_config_count(ck_config *c, const char *key); /* how many in a list, or names in a section; 0 if not there. "" is the top */
@@ -67,7 +67,7 @@ void ck_config_allow(ck_config *c, const char *key);
 /* "app.toml, line 12" for a message of your own about that key; "app.toml" if the key is not there. Good until the next call. */
 const char *ck_config_where(ck_config *c, const char *key);
 /* A problem of your own about that key, in the same list: ck_config_complain(c, "port", "is taken by another program"). */
-void ck_config_complain(ck_config *c, const char *key, const char *fmt, ...) __attribute__((format(gnu_printf, 3, 4)));
+void ck_config_complain(ck_config *c, const char *key, const char *fmt, ...) CK_PRINTF(3, 4);
 
 /* What is wrong with the file, one line each: values of the wrong kind or out of range, what ck_config_need missed,
    and every setting in the file that the program never asked for, which is how a misspelt name shows itself. Call it

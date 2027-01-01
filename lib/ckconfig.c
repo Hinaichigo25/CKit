@@ -54,7 +54,7 @@ struct ck_config {
 };
 
 /* ---- reading ---- */
-static bool bad(ck_config *c, const char *fmt, ...) __attribute__((format(gnu_printf, 2, 3)));
+static bool bad(ck_config *c, const char *fmt, ...) CK_PRINTF(2, 3);
 static bool bad(ck_config *c, const char *fmt, ...) {
     if (c->err) return false; /* the first mistake is the one to tell */
     char msg[400];
@@ -616,7 +616,7 @@ static void path_of(const node *n, ck_text *t) {
     } else if (strchr(n->name, '.') || !*n->name) ck_addf(t, "%s\"%s\"", t->len ? "." : "", n->name);
     else ck_addf(t, "%s%s", t->len ? "." : "", n->name);
 }
-static void note(ck_config *c, int line, const char *fmt, ...) __attribute__((format(gnu_printf, 3, 4)));
+static void note(ck_config *c, int line, const char *fmt, ...) CK_PRINTF(3, 4);
 static void note(ck_config *c, int line, const char *fmt, ...) {
     char msg[600];
     va_list ap;
@@ -627,7 +627,7 @@ static void note(ck_config *c, int line, const char *fmt, ...) {
     CK_PUSH(c->problems, c->n, c->cap, p);
 }
 /* Says once what is wrong with a value: `"window.width" should be a whole number, but is text`. */
-static void wrong(ck_config *c, node *n, const char *fmt, ...) __attribute__((format(gnu_printf, 3, 4)));
+static void wrong(ck_config *c, node *n, const char *fmt, ...) CK_PRINTF(3, 4);
 static void wrong(ck_config *c, node *n, const char *fmt, ...) {
     if (n->complained) return;
     n->complained = true;

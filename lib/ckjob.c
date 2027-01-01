@@ -1,12 +1,14 @@
 /* ckjob.c - see ckjob.h. */
+#ifdef _WIN32
 #define __USE_MINGW_ANSI_STDIO 1
+#endif
 #include "ckjob.h"
 
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <windows.h>
 
 #include "cksay.h"
 #include "ckthread.h"
@@ -23,8 +25,8 @@ struct ck_job {
     ck_thread *thread; /* its own, when it is in no line */
     /* What the work writes for every item goes without a lock: one whole number each, which a thread sees old or new
        but never half. The numbers hold the bits of a double. */
-    volatile LONG64 done, all;
-    volatile LONG asked;
+    atomic_uint_fast64_t done, all;
+    atomic_uint asked;
     ck_lock lock; /* for everything below */
     ck_signal changed;
     int state;
@@ -45,33 +47,33 @@ struct ck_jobs {
     int at_once;
 };
 
-static LONG64 bits(double d) {
-    LONG64 b;
+static uint64_t bits(double d) {
+    uint64_t b;
     memcpy(&b, &d, sizeof b);
     return b;
 }
-static double number(LONG64 b) {
+static double number(uint64_t b) {
     double d;
     memcpy(&d, &b, sizeof d);
     return d;
 }
 
 bool ck_job_go(ck_job *j) {
-    LONG asked = InterlockedCompareExchange(&j->asked, 0, 0);
+    unsigned asked = atomic_load_explicit(&j->asked, memory_order_relaxed);
     if (!asked) return true; /* nearly always */
     if (asked & CANCEL) return false;
     ck_lock_take(&j->lock);
     j->paused_at = ck_seconds();
     j->worked += j->paused_at - j->started;
     ck_wake(&j->changed);
-    while ((asked = InterlockedCompareExchange(&j->asked, 0, 0)) == PAUSE) ck_wait(&j->changed, &j->lock, CK_FOREVER);
+    while ((asked = atomic_load_explicit(&j->asked, memory_order_acquire)) == PAUSE) ck_wait(&j->changed, &j->lock, CK_FOREVER);
     j->started = ck_seconds(), j->paused_at = 0;
     ck_lock_give(&j->lock);
     return !(asked & CANCEL);
 }
 void ck_job_progress(ck_job *j, double done, double all) {
-    InterlockedExchange64(&j->done, bits(done));
-    InterlockedExchange64(&j->all, bits(all));
+    atomic_store_explicit(&j->done, bits(done), memory_order_relaxed);
+    atomic_store_explicit(&j->all, bits(all), memory_order_relaxed);
 }
 void ck_job_status(ck_job *j, const char *fmt, ...) {
     char all[3 * sizeof j->status], text[sizeof j->status];
@@ -88,7 +90,7 @@ void ck_job_status(ck_job *j, const char *fmt, ...) {
 /* Runs the work on the calling thread, unless it was cancelled while it waited. */
 static void run(ck_job *j, ck_jobs *q) {
     ck_lock_take(&j->lock);
-    bool go = !(j->asked & CANCEL) && j->state == WAITING;
+    bool go = !(atomic_load_explicit(&j->asked, memory_order_acquire) & CANCEL) && j->state == WAITING;
     if (go) j->state = RUNNING, j->started = ck_seconds();
     ck_lock_give(&j->lock);
     bool ok = !go || j->work(j, j->ctx);
@@ -101,7 +103,7 @@ static void run(ck_job *j, ck_jobs *q) {
     }
     ck_lock_take(&j->lock);
     if (j->state == RUNNING) j->worked += ck_seconds() - j->started;
-    j->cancelled = (InterlockedCompareExchange(&j->asked, 0, 0) & CANCEL) != 0; /* asked to stop: whatever it returned then */
+    j->cancelled = (atomic_load_explicit(&j->asked, memory_order_acquire) & CANCEL) != 0; /* asked to stop: whatever it returned then */
     j->failed = !ok && !j->cancelled;
     if (j->failed) j->error = error;
     else free(error);
@@ -140,7 +142,7 @@ ck_job *ck_job_start(const char *name, ck_job_fn work, void *ctx, ck_jobs *line)
     return j;
 }
 ck_job_state ck_job_look(ck_job *j) {
-    ck_job_state s = {.done = number(InterlockedCompareExchange64(&j->done, 0, 0)), .all = number(InterlockedCompareExchange64(&j->all, 0, 0))};
+    ck_job_state s = {.done = number(atomic_load_explicit(&j->done, memory_order_relaxed)), .all = number(atomic_load_explicit(&j->all, memory_order_relaxed))};
     ck_lock_take(&j->lock);
     s.waiting = j->state == WAITING, s.running = j->state == RUNNING, s.ended = j->state == ENDED;
     s.paused = s.running && j->paused_at != 0;
@@ -187,15 +189,15 @@ void ck_job_cancel(ck_job *j) {
         ck_lock_give(&q->lock);
         if (waited) ck_wake(&q->changed);
     }
-    InterlockedOr(&j->asked, CANCEL);
+    atomic_fetch_or(&j->asked, CANCEL);
     ck_lock_take(&j->lock);
     if (waited) j->state = ENDED, j->cancelled = true;
     ck_wake(&j->changed);
     ck_lock_give(&j->lock);
 }
 void ck_job_pause(ck_job *j, bool on) {
-    if (on) InterlockedOr(&j->asked, PAUSE);
-    else InterlockedAnd(&j->asked, ~(LONG)PAUSE);
+    if (on) atomic_fetch_or(&j->asked, PAUSE);
+    else atomic_fetch_and(&j->asked, ~(unsigned)PAUSE);
     ck_lock_take(&j->lock), ck_lock_give(&j->lock); /* so the wake can't fall between the work's look and its wait */
     ck_wake(&j->changed);
 }
@@ -267,7 +269,7 @@ void ck_jobs_close(ck_jobs *q) {
     q->closing = true;
     for (size_t i = 0; i < q->running; i++) { /* those that run: they can't end, and so can't be freed, while this lock is held */
         ck_job *j = q->active[i];
-        InterlockedOr(&j->asked, CANCEL);
+        atomic_fetch_or(&j->asked, CANCEL);
         ck_lock_take(&j->lock), ck_wake(&j->changed), ck_lock_give(&j->lock);
     }
     ck_lock_give(&q->lock);

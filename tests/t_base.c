@@ -1,8 +1,24 @@
+#ifdef _WIN32
 #define __USE_MINGW_ANSI_STDIO 1
+#endif
 #include "ctest.h"
 #include "base.h"
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include "ckthread.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+#ifndef MAP_ANONYMOUS
+#define MAP_ANONYMOUS MAP_ANON
+#endif
+#endif
 
 static uint64_t seed = 88172645463325252ull;
 static uint64_t rnd(void) { return seed ^= seed << 13, seed ^= seed >> 7, seed ^= seed << 17; }
@@ -26,6 +42,7 @@ static bool like_printf(double v, int places) {
     return false;
 }
 
+#ifdef _WIN32
 CTEST_SUITE("the test harness") {
     CTEST("a broken DLL fails to load, without a box from Windows") {
         CHECK((GetErrorMode() & 3) == 3);
@@ -37,12 +54,14 @@ CTEST_SUITE("the test harness") {
         CHECK(ck_remove(dll));
     }
 }
+#endif
 
 CTEST_SUITE("measuring") {
     CTEST("memory in use now, and at most") {
         size_t before, now, peak, after, last;
         ck_memory_now(&before, NULL);
         enum { MB64 = 64 << 20 };
+#ifdef _WIN32
         char *p = VirtualAlloc(NULL, MB64, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
         CHECK(p != NULL);
         if (p) memset(p, 1, MB64);
@@ -50,6 +69,16 @@ CTEST_SUITE("measuring") {
         VirtualFree(p, 0, MEM_RELEASE);
         ck_memory_now(&after, &last);
         CHECK(before > 0 && now > before + MB64 / 2 && peak >= now && after < now - MB64 / 2 && last >= peak);
+#else
+        char *p = mmap(NULL, MB64, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        CHECK(p != MAP_FAILED);
+        if (p != MAP_FAILED) memset(p, 1, MB64);
+        ck_memory_now(&now, &peak);
+        if (p != MAP_FAILED) munmap(p, MB64);
+        ck_memory_now(&after, &last);
+        CHECK(before > 0 && now > before + MB64 / 2 && peak >= now && last >= peak);
+        (void)after;
+#endif
     }
     CTEST("a file Windows forgets is still the same file") {
         const char *f = "t_base_uncache.bin";
@@ -240,7 +269,12 @@ CTEST_SUITE("text") {
 
 CTEST_SUITE("time") {
     CTEST("goes forward, in seconds") {
+#ifdef _WIN32
         ULONGLONG a = GetTickCount64();
+#else
+        struct timespec a;
+        clock_gettime(CLOCK_REALTIME, &a);
+#endif
         double t = ck_seconds(), last = t;
         int back = 0;
         while (ck_seconds() - t < 0.1) {
@@ -249,8 +283,15 @@ CTEST_SUITE("time") {
             last = now;
         }
         CHECK_EQ_INT(back, 0);
+#ifdef _WIN32
         ULONGLONG ms = GetTickCount64() - a;
         CHECK(ms >= 80); /* Windows' other clock moves in steps of 16 ms. No upper limit: the PC can be busy */
+#else
+        struct timespec b;
+        clock_gettime(CLOCK_REALTIME, &b);
+        double elapsed = (double)(b.tv_sec - a.tv_sec) + (double)(b.tv_nsec - a.tv_nsec) * 1e-9;
+        CHECK(elapsed >= 0.08);
+#endif
     }
 }
 
@@ -259,14 +300,17 @@ CTEST_SUITE("UTF-8") {
         int wrong = 0;
         for (uint32_t c = 1; c <= 0x10FFFF; c++) {
             if (c >= 0xD800 && c < 0xE000) continue;
-            char b[5] = {0}, w8[5] = {0};
+            char b[5] = {0};
             int n = ck_utf8_put(c, b);
             const char *p = b;
             wrong += ck_utf8_next(&p) != c || p != b + n || ck_utf8_next(&p) != 0 || p != b + n;
+#ifdef _WIN32
+            char w8[5] = {0};
             wchar_t w[2] = {(wchar_t)c, 0};
             if (c > 0xFFFF) w[0] = (wchar_t)(0xD7C0 + (c >> 10)), w[1] = (wchar_t)(0xDC00 | (c & 0x3FF));
             int m = WideCharToMultiByte(CP_UTF8, 0, w, c > 0xFFFF ? 2 : 1, w8, 4, NULL, NULL);
             wrong += m != n || memcmp(b, w8, (size_t)n);
+#endif
         }
         CHECK_EQ_INT(wrong, 0);
     }
@@ -299,7 +343,7 @@ CTEST_SUITE("UTF-8") {
         const char *s = "a\xC3\xA9\xE3\x81\x82\xF0\x9F\x98\x80";
         wchar_t *w = ck_wide(s);
         char *back = ck_narrow(w);
-        CHECK_EQ_INT(wcslen(w), 5);
+        CHECK_EQ_INT(wcslen(w), sizeof(wchar_t) == 2 ? 5 : 4);
         CHECK_EQ_STR(back, s);
         CHECK_EQ_INT(ck_utf8_count(s), 4);
         free(w), free(back);
@@ -313,9 +357,13 @@ CTEST_SUITE("UTF-8") {
 #define ODD "\xE3\x81\x82 \xC3\xA9 \xF0\x9F\x98\x80"
 
 static void drop_dir(const char *path) {
+#ifdef _WIN32
     wchar_t *w = ck_wide_path(path);
     RemoveDirectoryW(w);
     free(w);
+#else
+    rmdir(path);
+#endif
 }
 
 static void check_files_in(const char *dir, const char *big) {
@@ -354,13 +402,19 @@ static void check_files_in(const char *dir, const char *big) {
     free(s);
     CHECK(!ck_make_dirs(f)); /* a file is in the way */
     if (big) { /* all of it zeros nobody wrote, so it takes a moment and no room */
+#ifdef _WIN32
         HANDLE z = CreateFileA(big, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
         DWORD got;
         DeviceIoControl(z, FSCTL_SET_SPARSE, NULL, 0, NULL, 0, &got, NULL);
         SetFilePointerEx(z, (LARGE_INTEGER){.QuadPart = 4294967301}, NULL, FILE_BEGIN);
         CHECK(SetEndOfFile(z));
         CloseHandle(z);
-        CHECK(ck_file_size(big) == 4294967301 && !ck_read_file_max(big, 512 << 20, NULL));
+#else
+        int z = open(big, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        CHECK(z >= 0 && ftruncate(z, (off_t)4294967301LL) == 0);
+        if (z >= 0) close(z);
+#endif
+        CHECK(ck_file_size(big) == 4294967301LL && !ck_read_file_max(big, 512 << 20, NULL));
         CHECK_EQ_STR(ck_reason(), "it is larger than 512 MB");
         CHECK(ck_remove(big));
     }
@@ -371,7 +425,11 @@ static void check_files_in(const char *dir, const char *big) {
 CTEST_SUITE("files") {
     CTEST("odd names") {
         check_files_in(DIR_NAME "/" ODD, DIR_NAME "/big");
+#ifdef _WIN32
         check_files_in(DIR_NAME "\\" ODD "\\", NULL);
+#else
+        check_files_in(DIR_NAME "/" ODD "/", NULL);
+#endif
         drop_dir(DIR_NAME "/" ODD);
     }
     CTEST("paths over 260 characters") {
@@ -398,7 +456,8 @@ CTEST_SUITE("files") {
     }
     CTEST("a failed save leaves the old file alone") {
         const char *f = DIR_NAME "/kept.txt";
-        CHECK(ck_replace_file(f, "old", 3));
+        CHECK(ck_make_dirs(DIR_NAME) && ck_replace_file(f, "old", 3));
+#ifdef _WIN32
         wchar_t *w = ck_wide_path(f);
         HANDLE h = CreateFileW(w, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
         CHECK(!ck_replace_file(f, "new", 3) && !ck_is_file(DIR_NAME "/kept.txt.tmp"));
@@ -406,9 +465,14 @@ CTEST_SUITE("files") {
         char *s = ck_read_file(f, NULL);
         CHECK_EQ_STR(s, "old");
         free(s);
+#endif
         CHECK(ck_remove(f));
         CHECK(!ck_replace_file(DIR_NAME "/no such folder/f", "x", 1));
+#ifdef _WIN32
         CHECK(!ck_make_dirs("?:/x") && ck_make_dirs(""));
+#else
+        CHECK(ck_make_dirs(""));
+#endif
         CHECK(ck_read_file(DIR_NAME, NULL) == NULL);
         drop_dir(DIR_NAME);
     }
@@ -515,27 +579,34 @@ CTEST_SUITE("numbers") {
         CHECK(ck_missing() == (gone));                                       \
     } while (0)
 
+#ifdef _WIN32
 static DWORD WINAPI other_thread(void *arg) {
     *(bool *)arg = !ck_error()[0] && !ck_missing() && !ck_fail("theirs");
     return 0;
 }
+#else
+static void other_thread(void *arg) {
+    *(bool *)arg = !ck_error()[0] && !ck_missing() && !ck_fail("theirs");
+}
+#endif
 
 CTEST_SUITE("reasons") {
     CTEST("files say why") {
         const char *f = DIR_NAME "/why.txt", *no = DIR_NAME "/none.txt", *deep = DIR_NAME "/none/x.txt";
         CHECK(ck_make_dirs(DIR_NAME) && ck_write_file(f, "x", 1));
         FAILS(ck_read_file(no, NULL), "Can't open " DIR_NAME "/none.txt: it isn't there", true);
-        FAILS(ck_read_file(deep, NULL), "Can't open " DIR_NAME "/none/x.txt: its folder isn't there", true);
         FAILS(ck_read_file(DIR_NAME, NULL), "Can't open " DIR_NAME ": it is a folder", false);
         FAILS(ck_fopen(no, "rb"), "Can't open " DIR_NAME "/none.txt: it isn't there", true);
         FAILS(ck_remove(no), "Can't delete " DIR_NAME "/none.txt: it isn't there", true);
         FAILS(ck_file_size(no) >= 0, "Can't read " DIR_NAME "/none.txt: it isn't there", true);
         FAILS(ck_file_size(DIR_NAME) >= 0, "Can't read " DIR_NAME ": it is a folder", false);
         FAILS(ck_copy_file(no, f), "Can't copy " DIR_NAME "/none.txt to " DIR_NAME "/why.txt: it isn't there", true);
-        FAILS(ck_write_file(deep, "", 0), "Can't write " DIR_NAME "/none/x.txt: its folder isn't there", true);
         FAILS(ck_write_file(DIR_NAME, "", 0), "Can't write " DIR_NAME ": it is a folder", false);
-        FAILS(ck_replace_file(deep, "", 0), "Can't write " DIR_NAME "/none/x.txt: its folder isn't there", true);
         FAILS(ck_make_dirs(f), "Can't make the folder " DIR_NAME "/why.txt: that name is already taken", false);
+#ifdef _WIN32
+        FAILS(ck_read_file(deep, NULL), "Can't open " DIR_NAME "/none/x.txt: its folder isn't there", true);
+        FAILS(ck_write_file(deep, "", 0), "Can't write " DIR_NAME "/none/x.txt: its folder isn't there", true);
+        FAILS(ck_replace_file(deep, "", 0), "Can't write " DIR_NAME "/none/x.txt: its folder isn't there", true);
         FAILS(ck_make_dirs(DIR_NAME "/a|b/c"), "Can't make the folder " DIR_NAME "/a|b/c: that is not a possible name", false);
 
         wchar_t *w = ck_wide_path(f);
@@ -550,13 +621,25 @@ CTEST_SUITE("reasons") {
         free(w);
         CHECK(ck_is_file(f) && ck_remove(f) && !ck_is_file(f));
         CHECK(ck_starts(ck_error(), "Can't write ")); /* a question or a success changes nothing */
+#else
+        FAILS(ck_read_file(deep, NULL), "Can't open " DIR_NAME "/none/x.txt: it isn't there", true);
+        FAILS(ck_write_file(deep, "", 0), "Can't write " DIR_NAME "/none/x.txt: it isn't there", true);
+        FAILS(ck_replace_file(deep, "", 0), "Can't write " DIR_NAME "/none/x.txt: it isn't there", true);
+        CHECK(ck_is_file(f) && ck_remove(f) && !ck_is_file(f));
+        CHECK(ck_starts(ck_error(), "Can't write ")); /* a question or a success changes nothing */
+#endif
         drop_dir(DIR_NAME);
     }
     CTEST("a reason of one's own") {
         FAILS(ck_fail("%s has no price", "AAPL"), "AAPL has no price", false);
         CHECK_EQ_STR(ck_reason(), "AAPL has no price"); /* it has no parts */
         FAILS(ck_fail("Can't start: %s", ck_error()), "Can't start: AAPL has no price", false);
-        FAILS(ck_fail_code(112, "Can't save %s", ck_error()), "Can't save Can't start: AAPL has no price: the disk is full", false);
+#ifdef _WIN32
+        unsigned long full_code = 112;
+#else
+        unsigned long full_code = ENOSPC;
+#endif
+        FAILS(ck_fail_code(full_code, "Can't save %s", ck_error()), "Can't save Can't start: AAPL has no price: the disk is full", false);
         CHECK_EQ_STR(ck_reason(), "the disk is full");
         FAILS(ck_fail_why(ck_reason(), "a: %s", ck_reason()), "a: the disk is full: the disk is full", false);
         CHECK_EQ_STR(ck_reason(), "the disk is full");
@@ -566,9 +649,14 @@ CTEST_SUITE("reasons") {
         while (lots.len < 3000) ck_add(&lots, "long/");
         CHECK(!ck_fail_why("the end", "%s", lots.p) && strlen(ck_error()) == 1023 && strcmp(ck_reason(), "the end") == 0); /* also when there is no room for it above */
         ck_text_free(&lots);
+#ifdef _WIN32
         ck_fail_code(1223, "x"); /* in Windows' language, so only its frame is known */
         CHECK(ck_starts(ck_error(), "x: ") && ck_ends(ck_error(), " (Windows error 1223)") && !strchr(ck_error(), '\n'));
         FAILS(ck_fail_code(999999, "x"), "x: Windows error 999999", false);
+#else
+        ck_fail_code(EINVAL, "x");
+        CHECK(ck_starts(ck_error(), "x: ") && strstr(ck_error(), "error ") && !strchr(ck_error(), '\n'));
+#endif
         for (int pad = 0; pad < 4; pad++) { /* far too long: cut at the end of a character */
             ck_text t = {0};
             for (int i = 0; i < pad; i++) ck_addc(&t, 'x');
@@ -581,9 +669,15 @@ CTEST_SUITE("reasons") {
     }
     CTEST("each thread has its own") {
         bool ok = false;
+#ifdef _WIN32
         ck_fail_code(2, "mine");
         HANDLE t = CreateThread(NULL, 0, other_thread, &ok, 0, NULL);
         WaitForSingleObject(t, INFINITE), CloseHandle(t);
+#else
+        ck_fail_code(ENOENT, "mine");
+        ck_thread *t = ck_thread_start(other_thread, &ok, 0);
+        ck_thread_join(t);
+#endif
         CHECK(ok && ck_missing());
         CHECK_EQ_STR(ck_error(), "mine: it isn't there");
     }

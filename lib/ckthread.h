@@ -13,6 +13,9 @@
 #define CKIT_CKTHREAD_H
 
 #include "base.h"
+#ifndef _WIN32
+#include <pthread.h>
+#endif
 
 #define CK_FOREVER (-1.0) /* for every "seconds" here: wait as long as it takes */
 
@@ -27,9 +30,16 @@ void ck_thread_join(ck_thread *t);                 /* waits for it, then frees t
 
 /* ---- Locks ---- */
 
+#ifdef _WIN32
 typedef struct {
     void *p;
 } ck_lock;
+#else
+typedef struct {
+    pthread_mutex_t m;
+    int init;
+} ck_lock;
+#endif
 void ck_lock_take(ck_lock *l);
 bool ck_lock_try(ck_lock *l); /* false if another thread has it, without waiting */
 void ck_lock_give(ck_lock *l);
@@ -46,9 +56,16 @@ void ck_lock_give(ck_lock *l);
    ck_wait gives the lock up while it waits and has it again when it returns. It can return without a wake, so always
    ask in a loop whether what you wait for is there. ---- */
 
+#ifdef _WIN32
 typedef struct {
     void *p;
 } ck_signal;
+#else
+typedef struct {
+    pthread_cond_t c;
+    int init;
+} ck_signal;
+#endif
 bool ck_wait(ck_signal *s, ck_lock *l, double seconds); /* false if the time ran out */
 void ck_wake(ck_signal *s);     /* every thread that waits */
 void ck_wake_one(ck_signal *s); /* only one of them */

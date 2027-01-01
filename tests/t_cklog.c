@@ -1,10 +1,17 @@
+#ifdef _WIN32
 #define __USE_MINGW_ANSI_STDIO 1
+#endif
 #include "ctest.h"
 #include "cklog.h"
 #include "ckparallel.h"
 #include "ckpath.h"
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <errno.h>
+#include <unistd.h>
+#endif
 
 #define DIR_NAME "tests/bin/log_tmp"
 #define LOG DIR_NAME "/\xE3\x81\x82.log"
@@ -47,9 +54,15 @@ CTEST_SUITE("log") {
         clean();
         ck_log(CK_ERROR, "goes nowhere");
         CHECK(ck_write_file(LOG, "old\n", 4) && ck_log_open(LOG));
+#ifdef _WIN32
         ck_fail("kept"), SetLastError(1234);
         ck_log(CK_DEBUG, "hidden"), ck_log(CK_INFO, "a %d%%", 5), ck_log(CK_WARN, "%s", ""), ck_log(CK_ERROR, "\xC3\xA9 %s", "x");
         CHECK(GetLastError() == 1234 && strcmp(ck_error(), "kept") == 0);
+#else
+        ck_fail("kept"), errno = EINVAL;
+        ck_log(CK_DEBUG, "hidden"), ck_log(CK_INFO, "a %d%%", 5), ck_log(CK_WARN, "%s", ""), ck_log(CK_ERROR, "\xC3\xA9 %s", "x");
+        CHECK(errno == EINVAL && strcmp(ck_error(), "kept") == 0);
+#endif
         char *s = ck_read_file(LOG, NULL); /* while it is open */
         CHECK(s && ck_starts(s, "old\n") && strlen(s) == 4 + 35 + 33 + 35);
         CHECK(s && strstr(s, " INFO  a 5%\n") && strstr(s, " WARNING \n") && strstr(s, " ERROR \xC3\xA9 x\n"));
@@ -102,6 +115,7 @@ CTEST_SUITE("log") {
         free(line);
         clean();
     }
+#ifdef _WIN32
     CTEST("a viewer that forbids renaming") {
         clean();
         char *pad = ck_calloc(2 << 20, 1);
@@ -117,6 +131,12 @@ CTEST_SUITE("log") {
         clean();
         RemoveDirectoryA(DIR_NAME);
     }
+#else
+    CTEST("clean up") {
+        clean();
+        rmdir(DIR_NAME);
+    }
+#endif
 }
 
 CTEST_MAIN()

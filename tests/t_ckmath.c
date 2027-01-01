@@ -6,7 +6,6 @@
 
 #include "ckmath.h"
 #include "ckpath.h"
-#include "ckrun.h"
 #include "cklog.h"
 #include "ckmap.h"
 #include "cksort.h"
@@ -295,7 +294,7 @@ CTEST_SUITE("ckmath") {
             ok &= same_bits(ck_modf(x, &w), copysign(modf(x, &w2), x)) && same_bits(w, w2);
             ok &= same_bitsf(ck_modff(f, &wf), copysignf(modff(f, &wf2), f)) && same_bitsf(wf, wf2);
             ok &= ck_ilogb(x) == ilogb(x) && ck_ilogbf(f) == ilogbf(f);
-            if (ck_fabs(x) < 0x1p62 && x != 0.49999999999999994) ok &= ck_lround(x) == llround(x) && ck_lrint(x) == llrint(x) && ck_lroundf(f) == llroundf(f) && ck_lrintf(f) == llrintf(f);
+            if (ck_fabs(x) < 0x1p62 && x != 0.49999999999999994) ok &= ck_lround(x) == llroundq((quad)x) && ck_lrint(x) == llrint(x) && ck_lroundf(f) == llroundq((quad)f) && ck_lrintf(f) == llrintf(f);
             for (int k = 0; k < 4; k++) {
                 int n = k == 0 ? (int)ck_rand_below(&rnd, 2200) - 1100 : k == 1 ? -1022 : k == 2 ? 1024 : -126;
                 ok &= same_bits(ck_ldexp(x, n), ldexp(x, n)) && same_bitsf(ck_ldexpf(f, n), ldexpf(f, n));

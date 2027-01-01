@@ -4,12 +4,13 @@
 #include "ckmath.h"
 #include "ckparallel.h"
 
+#ifdef CK_X86_SIMD
 #include <immintrin.h>
+#define F16C __attribute__((target("avx,f16c")))
+#endif
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
-
-#define F16C __attribute__((target("avx,f16c")))
 
 float ck_vec_unit(float *v, size_t dim) {
     double sum = 0;
@@ -49,6 +50,7 @@ static uint16_t to_half_one(float f) {
     if (rest > mid || (rest == mid && (out & 1))) out++; /* to the nearest, a tie to the even one; carries into the exponent rightly */
     return (uint16_t)(sign | out);
 }
+#ifdef CK_X86_SIMD
 F16C static void half_to_float_fast(const uint16_t *from, float *to, size_t n) {
     size_t i = 0;
     for (; i + 8 <= n; i += 8) _mm256_storeu_ps(to + i, _mm256_cvtph_ps(_mm_loadu_si128((const __m128i *)(from + i))));
@@ -60,6 +62,15 @@ F16C static void float_to_half_fast(const float *from, uint16_t *to, size_t n) {
     for (; i < n; i++) to[i] = to_half_one(from[i]);
 }
 static bool fast(void) { return __builtin_cpu_supports("avx") && __builtin_cpu_supports("f16c"); }
+#else
+static void half_to_float_fast(const uint16_t *from, float *to, size_t n) {
+    for (size_t i = 0; i < n; i++) to[i] = half_one(from[i]);
+}
+static void float_to_half_fast(const float *from, uint16_t *to, size_t n) {
+    for (size_t i = 0; i < n; i++) to[i] = to_half_one(from[i]);
+}
+static bool fast(void) { return false; }
+#endif
 static bool slow_only; /* for the test: the way of a processor without F16C */
 void ck_vec_slow_(bool on) { slow_only = on; }
 void ck_half_to_float(const uint16_t *from, float *to, size_t n) {
@@ -76,6 +87,7 @@ void ck_float_to_half(const float *from, uint16_t *to, size_t n) {
 /* ---- scores ---- */
 
 /* ck_dotf's 16 running sums and its order of adding them up, with the row widened on the way. */
+#ifdef CK_X86_SIMD
 F16C static float dot_half(const uint16_t *row, const float *q, size_t n) {
     __m256 s01 = _mm256_setzero_ps(), s23 = s01;
     size_t i = 0;
@@ -93,6 +105,13 @@ F16C static float dot_half(const uint16_t *row, const float *q, size_t n) {
     for (; i < n; i++) r += half_one(row[i]) * q[i];
     return r;
 }
+#else
+static float dot_half(const uint16_t *row, const float *q, size_t n) {
+    float r = 0;
+    for (size_t i = 0; i < n; i++) r += half_one(row[i]) * q[i];
+    return r;
+}
+#endif
 
 typedef struct scan {
     const float *rows, *q;

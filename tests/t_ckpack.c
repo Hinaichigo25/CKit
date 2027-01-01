@@ -1,4 +1,6 @@
+#ifdef _WIN32
 #define __USE_MINGW_ANSI_STDIO 1
+#endif
 #include "ctest.h"
 #include "ckpack.h"
 #include "ckpath.h"
@@ -6,9 +8,11 @@
 
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
 #include <windows.h>
 
 #include <psapi.h>
+#endif
 
 /* The packed files in tests/fixtures/unpack were made by Python's zlib, gzip and zipfile (which are zlib itself),
    so this reads what a real packer writes. text.raw and mixed.raw are what went in. */
@@ -498,7 +502,7 @@ CTEST_SUITE("pack") {
         }
     }
     CTEST("not enough memory is an answer, not the end of the program") {
-#ifndef CKIT_CHECK_MEMORY
+#if defined(_WIN32) && !defined(CKIT_CHECK_MEMORY)
         size_t len = 96u << 20, n = 1;
         char *big = ck_alloc(len);
         for (size_t i = 0; i + 8 <= len; i += 8) { uint64_t v = i * 0x9E3779B97F4A7C15ull; memcpy(big + i, &v, 8); }
@@ -525,7 +529,7 @@ CTEST_SUITE("pack") {
         free(b), free(big);
         ck_remove_tree(TMP);
 #else
-        CTEST_SKIP("the memory check has its own malloc");
+        CTEST_SKIP("memory limit test uses Windows Job Objects");
 #endif
     }
     CTEST("speed (shown, not judged)") {

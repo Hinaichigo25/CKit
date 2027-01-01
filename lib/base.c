@@ -1,12 +1,40 @@
+#ifdef _WIN32
 #define __USE_MINGW_ANSI_STDIO 1
+#else
+#ifdef __APPLE__
+#ifndef _DARWIN_C_SOURCE
+#define _DARWIN_C_SOURCE
+#endif
+#else
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+#ifndef _DEFAULT_SOURCE
+#define _DEFAULT_SOURCE
+#endif
+#endif
+#endif
 #include "base.h"
 
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef _WIN32
 #include <windows.h>
 
 #include <psapi.h> /* after windows.h */
+#else
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+#ifdef __APPLE__
+#include <mach/mach.h>
+#endif
+#endif
 
 /* ---------------------------------------------------------------- memory */
 
@@ -47,6 +75,7 @@ static _Thread_local char reason[1024];
 static _Thread_local char why_only[512];
 static _Thread_local bool missing;
 
+#ifdef _WIN32
 /* In our own words where the app's user is likely to meet it; Windows' own text can be in any language. */
 static const char *in_words(DWORD code) {
     switch (code) {
@@ -70,6 +99,43 @@ static const char *in_words(DWORD code) {
     default: return NULL;
     }
 }
+#else
+static const char *in_words(int code) {
+    switch (code) {
+    case ENOENT: return "it isn't there";
+    case EACCES:
+    case EPERM: return "permission denied (it may be read-only, or need more rights)";
+    case EBUSY:
+#ifdef ETXTBSY
+    case ETXTBSY:
+#endif
+        return "another program is using it";
+    case EEXIST: return "that name is already taken";
+    case ENOSPC:
+#ifdef EDQUOT
+    case EDQUOT:
+#endif
+        return "the disk is full";
+    case EROFS: return "the disk is write-protected";
+    case ENAMETOOLONG: return "the name is too long";
+    case ENOTDIR: return "it isn't a folder";
+    case EISDIR: return "it is a folder";
+    case ENOTEMPTY: return "the folder isn't empty";
+    case ENOMEM: return "there isn't enough memory";
+    default: return NULL;
+    }
+}
+
+static inline const char *err_from_int(int r, char *buf) { return r == 0 && buf[0] ? buf : NULL; }
+static inline const char *err_from_ptr(const char *s, char *buf) { return (void)buf, s && *s ? s : NULL; }
+static const char *errno_text(int err, char buf[256]) {
+    buf[0] = '\0';
+    return _Generic(strerror_r(err, buf, 256),
+        char *: err_from_ptr,
+        const char *: err_from_ptr,
+        default: err_from_int)(strerror_r(err, buf, 256), buf);
+}
+#endif
 
 /* Cut to fit at the end of a whole character. */
 static void cut(char *to, size_t cap, const char *s, size_t n) {
@@ -121,6 +187,7 @@ bool ck_fail_code(unsigned long code, const char *fmt, ...) {
     va_start(ap, fmt);
     addv(&t, fmt, ap);
     va_end(ap);
+#ifdef _WIN32
     const char *words = in_words(code);
     wchar_t w[512];
     DWORD n = words ? 0 : FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, code, 0, w, 512, NULL);
@@ -139,6 +206,25 @@ bool ck_fail_code(unsigned long code, const char *fmt, ...) {
     }
     set_reason(&t, at);
     missing = code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND;
+#else
+    int err = (int)code;
+    const char *words = in_words(err);
+    char buf[256];
+    const char *sys = words ? NULL : errno_text(err, buf);
+    ck_add(&t, ": ");
+    size_t at = t.len;
+    if (words) {
+        ck_add(&t, words);
+    } else if (sys) {
+        size_t n = strlen(sys);
+        while (n && ((unsigned char)sys[n - 1] <= ' ' || sys[n - 1] == '.')) n--;
+        ck_addf(&t, "%.*s (error %lu)", (int)n, sys, code);
+    } else {
+        ck_addf(&t, "error %lu", code);
+    }
+    set_reason(&t, at);
+    missing = err == ENOENT;
+#endif
     return false;
 }
 
@@ -309,10 +395,16 @@ void ck_text_free(ck_text *t) {
 /* ---------------------------------------------------------------- time */
 
 double ck_seconds(void) {
+#ifdef _WIN32
     LARGE_INTEGER per_second, t;
     QueryPerformanceFrequency(&per_second);
     QueryPerformanceCounter(&t);
     return (double)t.QuadPart / (double)per_second.QuadPart;
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+#endif
 }
 
 /* ---------------------------------------------------------------- list */
@@ -482,6 +574,7 @@ size_t ck_utf8_count(const char *s) {
     return n;
 }
 
+#ifdef _WIN32
 wchar_t *ck_wide(const char *s) {
     int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, NULL, 0);
     wchar_t *w = ck_calloc((size_t)(n > 0 ? n : 1), sizeof *w);
@@ -720,6 +813,302 @@ bool ck_replace_file(const char *path, const void *data, size_t len) {
     free(to);
     return !code || file_failed(code, "write", path);
 }
+#else
+wchar_t *ck_wide(const char *s) {
+    size_t cap = strlen(s) + 1, n = 0;
+    wchar_t *w = ck_alloc(cap * sizeof *w);
+    const char *p = s;
+    for (uint32_t cp; (cp = ck_utf8_next(&p)) != 0;) {
+        if (n + 2 >= cap) w = ck_realloc(w, (cap = cap * 2 + 2) * sizeof *w);
+        if (sizeof(wchar_t) == 2 && cp > 0xFFFF) {
+            cp -= 0x10000;
+            w[n++] = (wchar_t)(0xD800 | (cp >> 10));
+            w[n++] = (wchar_t)(0xDC00 | (cp & 0x3FF));
+        } else {
+            w[n++] = (wchar_t)cp;
+        }
+    }
+    w[n] = 0;
+    return w;
+}
+
+char *ck_narrow(const wchar_t *w) {
+    ck_text t = {0};
+    ck_reserve(&t, 0);
+    for (; *w; w++) {
+        uint32_t cp = (uint32_t)*w;
+        if (sizeof(wchar_t) == 2 && cp >= 0xD800 && cp <= 0xDBFF && w[1] >= 0xDC00 && w[1] <= 0xDFFF) {
+            cp = 0x10000 + ((cp - 0xD800) << 10) + ((uint32_t)w[1] - 0xDC00);
+            w++;
+        }
+        ck_add_cp(&t, cp);
+    }
+    return ck_take(&t);
+}
+
+wchar_t *ck_wide_path(const char *path) { return ck_wide(path); }
+
+/* ---------------------------------------------------------------- files */
+
+static bool file_failed(int code, const char *verb, const char *path) {
+    if ((code == EISDIR || code == EPERM) && ck_is_dir(path)) return ck_fail_why("it is a folder", "Can't %s %s", verb, path);
+    return ck_fail_code((unsigned long)code, "Can't %s %s", verb, path);
+}
+
+FILE *ck_fopen(const char *path, const char *mode) {
+    FILE *f = fopen(path, mode);
+    if (!f) ck_fail_code((unsigned long)errno, "Can't open %s", path);
+    return f;
+}
+
+bool ck_is_file(const char *path) {
+    struct stat st;
+    return stat(path, &st) == 0 && !S_ISDIR(st.st_mode);
+}
+
+bool ck_is_dir(const char *path) {
+    struct stat st;
+    return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+int64_t ck_file_size(const char *path) {
+    struct stat st;
+    if (stat(path, &st) != 0) {
+        file_failed(errno, "read", path);
+        return -1;
+    }
+    if (S_ISDIR(st.st_mode)) {
+        file_failed(EISDIR, "read", path);
+        return -1;
+    }
+    return (int64_t)st.st_size;
+}
+
+void ck_memory_now(size_t *now, size_t *peak) {
+    size_t cur = 0, hi = 0;
+#ifdef __APPLE__
+    struct mach_task_basic_info info;
+    mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
+    if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, (task_info_t)&info, &count) == KERN_SUCCESS) {
+        cur = (size_t)info.resident_size;
+        hi = (size_t)info.resident_size_max;
+    }
+    struct rusage ru;
+    if (getrusage(RUSAGE_SELF, &ru) == 0 && (size_t)ru.ru_maxrss > hi) hi = (size_t)ru.ru_maxrss;
+#else
+    FILE *f = fopen("/proc/self/statm", "r");
+    if (f) {
+        unsigned long long size_p = 0, res_p = 0;
+        if (fscanf(f, "%llu %llu", &size_p, &res_p) == 2) {
+            long ps = sysconf(_SC_PAGESIZE);
+            if (ps > 0) cur = (size_t)res_p * (size_t)ps;
+        }
+        fclose(f);
+    }
+    f = fopen("/proc/self/status", "r");
+    if (f) {
+        char line[256];
+        while (fgets(line, sizeof line, f)) {
+            unsigned long long kb = 0;
+            if (!cur && strncmp(line, "VmRSS:", 6) == 0 && sscanf(line + 6, "%llu", &kb) == 1) cur = (size_t)kb * 1024;
+            else if (strncmp(line, "VmHWM:", 6) == 0 && sscanf(line + 6, "%llu", &kb) == 1) hi = (size_t)kb * 1024;
+        }
+        fclose(f);
+    }
+    struct rusage ru;
+    if (getrusage(RUSAGE_SELF, &ru) == 0) {
+        size_t r = (size_t)ru.ru_maxrss * 1024;
+        if (r > hi) hi = r;
+    }
+#endif
+    static size_t seen_peak;
+    if (cur > hi) hi = cur;
+    size_t prev = __atomic_load_n(&seen_peak, __ATOMIC_RELAXED);
+    while (hi > prev && !__atomic_compare_exchange_n(&seen_peak, &prev, hi, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
+    if (prev > hi) hi = prev;
+    if (!cur) cur = hi;
+    if (now) *now = cur;
+    if (peak) *peak = hi;
+}
+
+bool ck_file_uncache(const char *path) {
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return file_failed(errno, "open", path);
+    struct stat st;
+    if (fstat(fd, &st) == 0 && S_ISDIR(st.st_mode)) {
+        close(fd);
+        return file_failed(EISDIR, "open", path);
+    }
+#if defined(POSIX_FADV_DONTNEED) && !defined(__APPLE__)
+    (void)posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
+#elif defined(F_NOCACHE)
+    (void)fcntl(fd, F_NOCACHE, 1);
+#endif
+    close(fd);
+    return true;
+}
+
+bool ck_remove(const char *path) {
+    if (unlink(path) == 0) return true;
+    return file_failed(errno, "delete", path);
+}
+
+static int write_fd(int fd, const void *data, size_t len) {
+    const char *p = data;
+    for (size_t put = 0; put < len;) {
+        ssize_t n = write(fd, p + put, len - put);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return errno;
+        }
+        if (n == 0) return ENOSPC;
+        put += (size_t)n;
+    }
+    return 0;
+}
+
+bool ck_copy_file(const char *from, const char *to) {
+    int in = open(from, O_RDONLY);
+    if (in < 0) return ck_fail_code((unsigned long)errno, "Can't copy %s to %s", from, to);
+    struct stat st;
+    if (fstat(in, &st) != 0) {
+        int err = errno;
+        close(in);
+        return ck_fail_code((unsigned long)err, "Can't copy %s to %s", from, to);
+    }
+    if (S_ISDIR(st.st_mode)) {
+        close(in);
+        return ck_fail_code(EISDIR, "Can't copy %s to %s", from, to);
+    }
+    mode_t mode = st.st_mode & 0777;
+    if (!mode) mode = 0644;
+    int out = open(to, O_WRONLY | O_CREAT | O_TRUNC, mode);
+    if (out < 0) {
+        int err = errno;
+        close(in);
+        return ck_fail_code((unsigned long)err, "Can't copy %s to %s", from, to);
+    }
+    char buf[65536];
+    int err = 0;
+    for (;;) {
+        ssize_t n = read(in, buf, sizeof buf);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            err = errno;
+            break;
+        }
+        if (n == 0) break;
+        if ((err = write_fd(out, buf, (size_t)n)) != 0) break;
+    }
+    if (close(out) != 0 && !err) err = errno;
+    close(in);
+    return !err || ck_fail_code((unsigned long)err, "Can't copy %s to %s", from, to);
+}
+
+static int make_dirs_posix(char *p) {
+    if (mkdir(p, 0755) == 0) return 0;
+    int code = errno;
+    if (code != ENOENT) return ck_is_dir(p) ? 0 : code;
+    size_t n = strlen(p);
+    while (n && p[n - 1] == '/') n--;
+    while (n && p[n - 1] != '/') n--;
+    while (n && p[n - 1] == '/') n--;
+    if (!n) return code;
+    char c = p[n];
+    p[n] = '\0';
+    int up = make_dirs_posix(p);
+    p[n] = c;
+    if (up) return up;
+    if (mkdir(p, 0755) == 0) return 0;
+    code = errno;
+    return ck_is_dir(p) ? 0 : code;
+}
+
+bool ck_make_dirs(const char *path) {
+    if (!path[0]) return true;
+    char *p = ck_strdup(path);
+    size_t n = strlen(p);
+    while (n > 1 && p[n - 1] == '/') p[--n] = '\0';
+    int code = make_dirs_posix(p);
+    free(p);
+    return !code || ck_fail_code((unsigned long)code, "Can't make the folder %s", path);
+}
+
+char *ck_read_file(const char *path, size_t *len) { return ck_read_file_max(path, SIZE_MAX - 1, len); }
+
+char *ck_read_file_max(const char *path, size_t max, size_t *len) {
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) {
+        file_failed(errno, "open", path);
+        return NULL;
+    }
+    struct stat st;
+    int code = fstat(fd, &st) == 0 ? 0 : errno;
+    if (!code && S_ISDIR(st.st_mode)) {
+        close(fd);
+        file_failed(EISDIR, "open", path);
+        return NULL;
+    }
+    char *buf = NULL;
+    size_t size = 0, got = 0;
+    if (!code && (uint64_t)st.st_size > max) {
+        close(fd);
+        char why[80];
+        bool mb = max >= 1000000;
+        snprintf(why, sizeof why, mb ? "it is larger than %.4g MB" : "it is larger than %.0f bytes", mb ? (double)max / 1048576 : (double)max);
+        ck_fail_why(why, "Can't read %s", path);
+        return NULL;
+    }
+    if (!code) {
+        size = (size_t)st.st_size;
+        if (!(buf = malloc(size + 1))) code = ENOMEM;
+    }
+    while (!code && got < size) {
+        ssize_t n = read(fd, buf + got, size - got);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            code = errno;
+        } else if (n == 0) {
+            break;
+        } else {
+            got += (size_t)n;
+        }
+    }
+    close(fd);
+    if (code) {
+        free(buf);
+        ck_fail_code((unsigned long)code, "Can't read %s", path);
+        return NULL;
+    }
+    buf[got] = '\0';
+    if (len) *len = got;
+    return buf;
+}
+
+static int write_all_posix(const char *path, const void *data, size_t len, bool to_disk) {
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd < 0) return errno;
+    int code = write_fd(fd, data, len);
+    if (!code && to_disk && fsync(fd) != 0 && errno != EINVAL && errno != EROFS) code = errno;
+    if (close(fd) != 0 && !code) code = errno;
+    return code;
+}
+
+bool ck_write_file(const char *path, const void *data, size_t len) {
+    int code = write_all_posix(path, data, len, false);
+    return !code || file_failed(code, "write", path);
+}
+
+bool ck_replace_file(const char *path, const void *data, size_t len) {
+    if (ck_is_dir(path)) return file_failed(EISDIR, "write", path);
+    char *tmp = ck_format("%s.tmp", path);
+    int code = write_all_posix(tmp, data, len, true);
+    if (!code && rename(tmp, path) != 0) code = errno;
+    if (code) unlink(tmp);
+    free(tmp);
+    return !code || file_failed(code, "write", path);
+}
+#endif
 
 /* ---------------------------------------------------------------- numbers */
 

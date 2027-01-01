@@ -1,4 +1,18 @@
 /* cksettings.c - see cksettings.h. */
+#ifndef _WIN32
+#ifdef __APPLE__
+#ifndef _DARWIN_C_SOURCE
+#define _DARWIN_C_SOURCE
+#endif
+#else
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+#ifndef _DEFAULT_SOURCE
+#define _DEFAULT_SOURCE
+#endif
+#endif
+#endif
 #include "cksettings.h"
 
 #include "ckhash.h"
@@ -7,7 +21,17 @@
 
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include "ckthread.h"
+#include "cktime.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
+#endif
 
 typedef struct {
     char *name, *text;
@@ -170,6 +194,8 @@ bool ck_settings_reload(ck_settings *s) {
     merge(s);
     return s->ok;
 }
+static bool save(ck_settings *s);
+#ifdef _WIN32
 /* Between reading the file and replacing it no other window may do the same, or its change would be lost. NULL if Windows
    gives no such lock, or another program sits on it: then it is saved all the same. */
 static HANDLE take_turn(const char *path) {
@@ -185,7 +211,6 @@ static HANDLE take_turn(const char *path) {
     if (h && r != WAIT_OBJECT_0 && r != WAIT_ABANDONED) CloseHandle(h), h = NULL;
     return h;
 }
-static bool save(ck_settings *s);
 bool ck_settings_save(ck_settings *s) {
     if (!ck_settings_changed(s)) return true;
     HANDLE turn = take_turn(s->path);
@@ -193,6 +218,40 @@ bool ck_settings_save(ck_settings *s) {
     if (turn) ReleaseMutex(turn), CloseHandle(turn);
     return ok;
 }
+#else
+static ck_lock save_lock;
+
+static int take_turn(const char *path) {
+    char *full = ck_full_path(path);
+    const char *key = full ? full : path;
+    uint8_t sum[CK_SHA1];
+    char hex[2 * CK_SHA1 + 1];
+    ck_sha1(key, strlen(key), sum), ck_hex(sum, sizeof sum, hex);
+    char *tmp = ck_temp_folder(), *lpath = ck_format("%s/ckit-settings-%s.lock", tmp, hex);
+    free(full), free(tmp);
+    int fd = open(lpath, O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+    free(lpath);
+    if (fd < 0) return -1;
+    double deadline = ck_seconds() + 3.0;
+    for (;;) {
+        if (flock(fd, LOCK_EX | LOCK_NB) == 0) return fd;
+        if (errno != EWOULDBLOCK && errno != EINTR) break;
+        if (ck_seconds() >= deadline) break;
+        ck_sleep(0.002);
+    }
+    close(fd);
+    return -1;
+}
+bool ck_settings_save(ck_settings *s) {
+    if (!ck_settings_changed(s)) return true;
+    ck_lock_take(&save_lock);
+    int fd = take_turn(s->path);
+    bool ok = save(s);
+    if (fd >= 0) flock(fd, LOCK_UN), close(fd);
+    ck_lock_give(&save_lock);
+    return ok;
+}
+#endif
 static bool save(ck_settings *s) {
     merge(s);
     if (!s->ok && !s->garbled) return false; /* the reason is the one reading left */

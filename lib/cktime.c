@@ -1,9 +1,25 @@
+#ifdef _WIN32
 #define __USE_MINGW_ANSI_STDIO 1
+#else
+#ifdef __APPLE__
+#ifndef _DARWIN_C_SOURCE
+#define _DARWIN_C_SOURCE
+#endif
+#else
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+#endif
+#endif
 #include "cktime.h"
 
 #include <string.h>
 #include <time.h>
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <errno.h>
+#endif
 
 /* ---------------------------------------------------------------- days */
 
@@ -54,6 +70,7 @@ ck_when ck_utc(int64_t t) {
 
 int64_t ck_from_utc(ck_when w) { return ck_day(w.year, w.month, w.day) * DAY + (int64_t)w.hour * 3600 + (int64_t)w.minute * 60 + w.second; }
 
+#ifdef _WIN32
 static SYSTEMTIME to_system(ck_when w) {
     return (SYSTEMTIME){.wYear = (WORD)w.year, .wMonth = (WORD)w.month, .wDay = (WORD)w.day, .wHour = (WORD)w.hour, .wMinute = (WORD)w.minute, .wSecond = (WORD)w.second};
 }
@@ -74,6 +91,31 @@ int64_t ck_from_local(ck_when w) {
     SYSTEMTIME in = to_system(w), out;
     return windows_knows(w) && TzSpecificLocalTimeToSystemTimeEx(NULL, &in, &out) ? ck_from_utc(from_system(&out)) : t;
 }
+#else
+static bool local_knows(ck_when w) { return w.year >= 1602 && w.year <= 9998; }
+
+ck_when ck_local(int64_t t) {
+    ck_when w = ck_utc(t);
+    if (!local_knows(w)) return w;
+    time_t tt = (time_t)t;
+    struct tm tm;
+    if ((int64_t)tt != t || !localtime_r(&tt, &tm)) return w;
+    return (ck_when){tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec};
+}
+
+int64_t ck_from_local(ck_when w) {
+    int64_t t = ck_from_utc(w);
+    w = ck_utc(t); /* with everything carried over */
+    if (!local_knows(w)) return t;
+    struct tm tm = {.tm_year = w.year - 1900, .tm_mon = w.month - 1, .tm_mday = w.day, .tm_hour = w.hour, .tm_min = w.minute, .tm_sec = w.second, .tm_isdst = -1};
+    time_t res = mktime(&tm);
+    if (res == (time_t)-1) {
+        struct tm check;
+        if (!localtime_r(&res, &check) || check.tm_year + 1900 != w.year || check.tm_mon + 1 != w.month || check.tm_mday != w.day) return t;
+    }
+    return (int64_t)res;
+}
+#endif
 
 int64_t ck_today(void) {
     ck_when w = ck_local(ck_now());
@@ -170,6 +212,7 @@ bool ck_parse_local(const char *s, int64_t *t) { return parse_moment(s, true, t)
 
 /* ---------------------------------------------------------------- waiting */
 
+#ifdef _WIN32
 #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
 #define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
 #endif
@@ -183,3 +226,15 @@ void ck_sleep(double seconds) {
     else Sleep((DWORD)(seconds * 1000 + 0.999));
     if (timer) CloseHandle(timer);
 }
+#else
+void ck_sleep(double seconds) {
+    if (!(seconds > 0)) return;
+    if (seconds > 4e6) seconds = 4e6;
+    time_t sec = (time_t)seconds;
+    long nsec = (long)((seconds - (double)sec) * 1e9);
+    if (nsec < 0) nsec = 0;
+    if (nsec >= 1000000000L) sec++, nsec -= 1000000000L;
+    struct timespec req = {.tv_sec = sec, .tv_nsec = nsec}, rem;
+    while (nanosleep(&req, &rem) == -1 && errno == EINTR) req = rem;
+}
+#endif

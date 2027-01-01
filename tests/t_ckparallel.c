@@ -1,9 +1,14 @@
 #include "ctest.h"
 #include "ckparallel.h"
+#include "cktime.h"
 #include "base.h"
 
 #include <stdatomic.h>
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <pthread.h>
+#endif
 
 enum { MOST = 100000 };
 static atomic_int hits[MOST];
@@ -26,11 +31,19 @@ static bool each_once(size_t n) {
 
 static void nested(void *ctx, size_t from, size_t to) {
     (void)ctx;
+#ifdef _WIN32
     DWORD me = GetCurrentThreadId();
+#else
+    pthread_t me = pthread_self();
+#endif
     for (size_t i = from; i < to; i++) {
         size_t n = 100;
         ck_parallel(n, 1, count, &n);
+#ifdef _WIN32
         if (GetCurrentThreadId() != me) atomic_fetch_add(&outside, 1);
+#else
+        if (!pthread_equal(pthread_self(), me)) atomic_fetch_add(&outside, 1);
+#endif
     }
 }
 
@@ -44,7 +57,7 @@ static void waits(void *ctx, size_t i) {
     size_t now = atomic_fetch_add(&running, 1) + 1, old = atomic_load(&most_running);
     while (now > old && !atomic_compare_exchange_weak(&most_running, &old, now)) {}
     atomic_fetch_add(&hits[i], 1);
-    Sleep(20);
+    ck_sleep(0.02);
     atomic_fetch_sub(&running, 1);
 }
 

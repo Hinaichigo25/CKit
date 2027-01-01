@@ -34,7 +34,7 @@ bool ck_job_go(ck_job *j);
 /* How far along: done of all, in whatever is counted (files, bytes). all of 0 or less: not known how much there is. */
 void ck_job_progress(ck_job *j, double done, double all);
 /* What it is doing right now, as printf: ck_job_status(j, "Reading %s", name). */
-void ck_job_status(ck_job *j, const char *fmt, ...) __attribute__((format(gnu_printf, 2, 3)));
+void ck_job_status(ck_job *j, const char *fmt, ...) CK_PRINTF(2, 3);
 
 /* ---- For whoever started it ---- */
 

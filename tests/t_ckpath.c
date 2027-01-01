@@ -1,8 +1,17 @@
+#ifdef _WIN32
 #define __USE_MINGW_ANSI_STDIO 1
+#endif
 #include "ctest.h"
 #include "ckpath.h"
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <sys/stat.h>
+#include <sys/time.h>
+#include <time.h>
+#include <unistd.h>
+#endif
 
 #define DIR_NAME "tests/bin/path_tmp"
 #define ODD "\xE3\x81\x82 \xC3\xA9 \xF0\x9F\x98\x80"
@@ -16,17 +25,26 @@
     } while (0)
 
 static void drop_dir(const char *path) {
+#ifdef _WIN32
     wchar_t *w = ck_wide_path(path);
     RemoveDirectoryW(w);
     free(w);
+#else
+    rmdir(path);
+#endif
 }
 
 CTEST_SUITE("pieces of a path") {
     CTEST("name, folder, ending") {
         static const struct { const char *path, *folder, *name, *ext; } t[] = {
-            {"D:\\Music\\song.mp3", "D:\\Music", "song.mp3", ".mp3"}, {"D:/Music/a.b.FLAC", "D:/Music", "a.b.FLAC", ".FLAC"}, {"D:\\song", "D:\\", "song", ""},
-            {"song.mp3", "", "song.mp3", ".mp3"}, {"", "", "", ""}, {"a\\", "a", "", ""}, {"a\\\\b", "a", "b", ""}, {"a.b\\c", "a.b", "c", ""}, {"D:\\", "D:\\", "", ""}, {"D:x.y", "D:", "x.y", ".y"},
+            {"D:\\Music\\song.mp3", "D:\\Music", "song.mp3", ".mp3"}, {"D:/Music/a.b.FLAC", "D:/Music", "a.b.FLAC", ".FLAC"},
+            {"song.mp3", "", "song.mp3", ".mp3"}, {"", "", "", ""}, {"a\\", "a", "", ""}, {"a\\\\b", "a", "b", ""}, {"a.b\\c", "a.b", "c", ""},
+#ifdef _WIN32
+            {"D:\\song", "D:\\", "song", ""}, {"D:\\", "D:\\", "", ""}, {"D:x.y", "D:", "x.y", ".y"},
             {"\\x", "\\", "x", ""}, {"\\\\pc\\share\\f.txt", "\\\\pc\\share\\", "f.txt", ".txt"}, {"\\\\pc\\share\\d\\f", "\\\\pc\\share\\d", "f", ""}, {"\\\\pc\\share", "\\\\pc\\share", "", ""},
+#else
+            {"/Music/song.mp3", "/Music", "song.mp3", ".mp3"}, {"/song", "/", "song", ""}, {"/", "/", "", ""}, {"/a/b/", "/a/b", "", ""},
+#endif
             {".gitignore", "", ".gitignore", ""}, {"..a", "", "..a", ""}, {".a.txt", "", ".a.txt", ".txt"}, {"a.", "", "a.", "."}, {"x\\..", "x", "..", ""}, {ODD "/" ODD ".png", ODD, ODD ".png", ".png"}};
         for (size_t i = 0; i < sizeof t / sizeof *t; i++) {
             GIVES(ck_folder(t[i].path), t[i].folder);
@@ -35,8 +53,13 @@ CTEST_SUITE("pieces of a path") {
         }
     }
     CTEST("join") {
+#ifdef _WIN32
         static const char *t[][3] = {{"D:\\a", "b", "D:\\a\\b"}, {"D:\\", "b", "D:\\b"}, {"a/", "b/c", "a/b/c"}, {"", "b", "b"}, {"a", "", "a"}, {"a", "\\b", "a\\b"}, {"a\\", "/b", "a\\b"},
             {"a", "C:\\b", "C:\\b"}, {"a", "\\\\pc\\s", "\\\\pc\\s"}, {"a", "..", "a\\.."}};
+#else
+        static const char *t[][3] = {{"/a", "b", "/a/b"}, {"/", "b", "/b"}, {"a/", "b/c", "a/b/c"}, {"", "b", "b"}, {"a", "", "a"}, {"a", "/b", "/b"}, {"a/", "/b", "/b"},
+            {"a", "b", "a/b"}, {"a", "..", "a/.."}};
+#endif
         for (size_t i = 0; i < sizeof t / sizeof *t; i++) GIVES(ck_join(t[i][0], t[i][1]), t[i][2]);
     }
     CTEST("other endings") {
@@ -47,6 +70,7 @@ CTEST_SUITE("pieces of a path") {
         CHECK(!ck_has_ext("x.jp", ".jpg .png") && !ck_has_ext("x.jpgg", ".jpg") && !ck_has_ext("x", ".jpg ") && !ck_has_ext("x.jpg", "") && !ck_has_ext(".jpg", ".jpg"));
     }
     CTEST("full paths") {
+#ifdef _WIN32
         GIVES(ck_full_path("D:/a/./b/../c"), "D:\\a\\c");
         char *here = ck_full_path("."), *sub = ck_full_path("x\\y"), *want = ck_join(here, "x\\y");
         CHECK_EQ_STR(sub, want);
@@ -62,6 +86,18 @@ CTEST_SUITE("pieces of a path") {
             for (int i = 100; i < n - 1; i += 100) p[i] = '\\';
             GIVES(ck_full_path(p), p);
         }
+#else
+        GIVES(ck_full_path("/a/./b/../c"), "/a/c");
+        GIVES(ck_full_path("/a/../../b"), "/b");
+        char *here = ck_full_path("."), *sub = ck_full_path("x/y"), *want = ck_join(here, "x/y");
+        CHECK_EQ_STR(sub, want);
+        free(here), free(sub), free(want);
+        ck_text t = {0};
+        ck_add(&t, "/long");
+        while (t.len < 2000) ck_add(&t, "/folder");
+        GIVES(ck_full_path(t.p), t.p);
+        ck_text_free(&t);
+#endif
         CHECK(!ck_full_path("") && ck_error()[0]);
     }
 }
@@ -70,12 +106,19 @@ CTEST_SUITE("comparing") {
     CTEST("capitals make no difference") {
         CHECK(ck_compare_nocase("Song", "sONG") == 0 && ck_compare_nocase("a", "B") < 0 && ck_compare_nocase("b", "A") > 0);
         CHECK(ck_compare_nocase("a", "ab") < 0 && ck_compare_nocase("ab", "a") > 0 && ck_compare_nocase("", "") == 0);
-        CHECK(ck_compare_nocase("a/b", "a\\b") != 0 && ck_same_path("D:/A/b", "d:\\a\\B") && !ck_same_path("a/b", "a/c"));
+        CHECK(ck_compare_nocase("a/b", "a\\b") != 0 && !ck_same_path("a/b", "a/c"));
         CHECK(ck_compare_nocase("x\xC3\xA9", "X\xC3\x89") == 0); /* é É */
+        CHECK(ck_compare_nocase("\xD0\x96" "a", "\xD0\xB6" "A") == 0); /* Ж ж */
+#ifdef _WIN32
+        CHECK(ck_same_path("D:/A/b", "d:\\a\\B"));
         CHECK(ck_same_path("\xD0\x96/a", "\xD0\xB6\\A"));        /* Ж ж */
         CHECK(ck_same_path("A\\\xC3\x89\\B", "a/\xC3\xA9/b"));
         CHECK(ck_same_path("a/\xC3\xA9/b", "A\\\xC3\x89\\B") && !ck_same_path("\xC3\xA9", "e"));
+#else
+        CHECK(ck_same_path("/a/b", "/a\\b") && !ck_same_path("/a/b", "/a/B") && !ck_same_path("\xC3\xA9", "e"));
+#endif
     }
+#ifdef _WIN32
     CTEST("the same as Windows for every letter, and one order") {
         int wrong = 0;
         for (uint32_t c = 1; c < 0x3000; c++) {
@@ -92,6 +135,7 @@ CTEST_SUITE("comparing") {
         }
         CHECK_EQ_INT(wrong, 0);
     }
+#endif
 }
 
 /* where it is found, or -1 */
@@ -108,6 +152,7 @@ CTEST_SUITE("searching and small letters") {
             {"\xFF\xC3\x89", "\xC3\xA9", 1}};
         for (size_t i = 0; i < sizeof t / sizeof *t; i++) CHECK_EQ_INT(found(t[i].s, t[i].what), t[i].at);
     }
+#ifdef _WIN32
     CTEST("the same as comparing, for every letter") {
         int wrong = 0;
         for (uint32_t c = 1; c < 0x10000; c++) {
@@ -123,6 +168,7 @@ CTEST_SUITE("searching and small letters") {
         }
         CHECK_EQ_INT(wrong, 0);
     }
+#endif
     CTEST("small letters") {
         GIVES(ck_lower("ABC xyz @[`{ 09"), "abc xyz @[`{ 09");
         GIVES(ck_lower(""), "");
@@ -143,24 +189,41 @@ static const ck_file *named(const ck_files *f, const char *name) {
 
 CTEST_SUITE("folders") {
     CTEST("everything in a folder") {
-        const char *hidden = DIR_NAME "/hidden.txt", *odd = DIR_NAME "/" ODD ".txt";
+#ifdef _WIN32
+        const char *hidden = DIR_NAME "/hidden.txt", *hidden_name = "hidden.txt";
+#else
+        const char *hidden = DIR_NAME "/.hidden.txt", *hidden_name = ".hidden.txt";
+#endif
+        const char *odd = DIR_NAME "/" ODD ".txt";
         CHECK(ck_make_dirs(DIR_NAME "/sub") && ck_write_file(hidden, "", 0) && ck_write_file(odd, "12345", 5) && ck_write_file(DIR_NAME "/sub/below.txt", "", 0));
+#ifdef _WIN32
         SetFileAttributesA(hidden, FILE_ATTRIBUTE_HIDDEN);
         static const char *spell[] = {DIR_NAME, DIR_NAME "/", DIR_NAME "\\"};
+        int nspell = 3;
+#else
+        static const char *spell[] = {DIR_NAME, DIR_NAME "/"};
+        int nspell = 2;
+#endif
         ck_files f = {0};
-        for (int i = 0; i < 3; i++) { /* the same list again and again: it is replaced, not added to */
+        for (int i = 0; i < nspell; i++) { /* the same list again and again: it is replaced, not added to */
             CHECK(ck_list_folder(&f, spell[i]));
             CHECK_EQ_INT(f.n, 3);
-            const ck_file *a = named(&f, "hidden.txt"), *b = named(&f, ODD ".txt"), *c = named(&f, "sub");
+            const ck_file *a = named(&f, hidden_name), *b = named(&f, ODD ".txt"), *c = named(&f, "sub");
             CHECK(a && b && c);
             if (!a || !b || !c) continue;
             CHECK(a->hidden && !a->is_dir && a->size == 0 && !a->is_link && !b->hidden && !b->is_dir && b->size == 5 && c->is_dir && !c->is_link && !c->hidden);
             CHECK(ck_same_path(b->path, odd) && ck_file_size(b->path) == 5 && ck_is_dir(c->path));
             CHECK(b->modified == ck_file_time(odd) && b->created > 0 && c->modified > 0);
         }
+#ifdef _WIN32
         FILETIME now;
         GetSystemTimeAsFileTime(&now);
         int64_t t = (int64_t)((uint64_t)now.dwHighDateTime << 32 | now.dwLowDateTime);
+#else
+        struct timespec now;
+        clock_gettime(CLOCK_REALTIME, &now);
+        int64_t t = ((int64_t)now.tv_sec + 11644473600LL) * 10000000LL + (int64_t)(now.tv_nsec / 100);
+#endif
         CHECK(llabs(t - ck_file_time(odd)) < 600000000); /* within a minute */
         CHECK(ck_remove(hidden) && ck_remove(odd) && ck_remove(DIR_NAME "/sub/below.txt"));
         CHECK(ck_list_folder(&f, DIR_NAME "/sub") && f.n == 0); /* an empty one is not a failure */
@@ -193,12 +256,15 @@ CTEST_SUITE("folders") {
         CHECK_EQ_STR(ck_error(), "Can't read the folder " DIR_NAME "/none: it isn't there");
         CHECK(!ck_list_folder(&f, "tests/t_ckpath.c") && !ck_missing() && f.n == 0);
         CHECK_EQ_STR(ck_error(), "Can't read the folder tests/t_ckpath.c: it isn't a folder");
+#ifdef _WIN32
         CHECK(!ck_list_folder(&f, "C:\\System Volume Information") && f.n == 0); /* no rights */
+#endif
         CHECK(ck_list_folder(&f, "") && f.n > 3 && named(&f, "tests")); /* the current one, with bare names as paths */
         if (named(&f, "tests")) CHECK_EQ_STR(named(&f, "tests")->path, "tests");
         ck_files_free(&f);
         CHECK(ck_file_time(DIR_NAME "/none") == -1 && ck_missing());
     }
+#ifdef _WIN32
     CTEST("a junction is a link") {
         CHECK(ck_make_dirs(DIR_NAME));
         if (system("mklink /J tests\\bin\\path_tmp\\link tests >nul 2>&1") != 0) CTEST_SKIP("can't make a junction");
@@ -259,6 +325,44 @@ CTEST_SUITE("folders") {
         if (!seen) CTEST_SKIP("there are none");
         ck_files_free(&f), free(local), free(dir);
     }
+#else
+    CTEST("a symbolic link to a file counts as that file") {
+        const char *real = DIR_NAME "/real", *link = DIR_NAME "/symlink";
+        CHECK(ck_make_dirs(DIR_NAME) && ck_write_file(real, "12345", 5));
+        struct stat lst;
+        if (symlink("real", link) != 0 || lstat(link, &lst) != 0 || !S_ISLNK(lst.st_mode)) {
+            ck_remove(link), ck_remove(real), drop_dir(DIR_NAME);
+            printf("  skip: can't make a symbolic link\n");
+            g_ctest.test_skipped = 1;
+            break;
+        }
+        CHECK(ck_is_file(link) && !ck_is_dir(link) && ck_file_size(link) == 5);
+        CHECK(ck_file_time(link) == ck_file_time(real));
+        ck_files f = {0};
+        CHECK(ck_list_folder(&f, DIR_NAME) && f.n == 2 && named(&f, "symlink")->is_link && !named(&f, "real")->is_link);
+        ck_files_free(&f);
+        CHECK(ck_remove(real) && !ck_is_file(link) && ck_file_size(link) == -1 && ck_missing() && ck_file_time(link) == -1 && ck_missing());
+        CHECK(ck_remove(link));
+        drop_dir(DIR_NAME);
+    }
+    CTEST("asking about a link to a folder asks the folder") {
+        CHECK(ck_make_dirs(DIR_NAME "/to"));
+        struct stat lst;
+        if (symlink("to", DIR_NAME "/link") != 0 || lstat(DIR_NAME "/link", &lst) != 0 || !S_ISLNK(lst.st_mode)) {
+            ck_remove_tree(DIR_NAME "/link"), drop_dir(DIR_NAME "/to"), drop_dir(DIR_NAME);
+            printf("  skip: can't make a symbolic link\n");
+            g_ctest.test_skipped = 1;
+            break;
+        }
+        CHECK(ck_is_dir(DIR_NAME "/link") && !ck_is_file(DIR_NAME "/link"));
+        CHECK(ck_file_time(DIR_NAME "/link") == ck_file_time(DIR_NAME "/to"));
+        drop_dir(DIR_NAME "/to");
+        CHECK(!ck_is_dir(DIR_NAME "/link") && !ck_is_file(DIR_NAME "/link") && ck_file_time(DIR_NAME "/link") == -1 && ck_missing());
+        CHECK(ck_file_size(DIR_NAME "/link") == -1 && ck_missing());
+        CHECK(ck_remove_tree(DIR_NAME "/link"));
+        drop_dir(DIR_NAME);
+    }
+#endif
     CTEST("moving") {
         const char *a = DIR_NAME "/a", *b = DIR_NAME "/" ODD;
         CHECK(ck_make_dirs(DIR_NAME) && ck_write_file(a, "a", 1) && ck_write_file(b, "bb", 2));
@@ -289,9 +393,14 @@ CTEST_SUITE("deleting") {
     }
     CTEST("a folder and everything in it") {
         put(TREE "/a"), put(TREE "/b/c/d.txt"), put(TREE "/" ODD "/" ODD), put(TREE "/ro"), put(TREE "/hid"), put(KEEP "/k");
+#ifdef _WIN32
         SetFileAttributesA(TREE "/ro", FILE_ATTRIBUTE_READONLY);
         SetFileAttributesA(TREE "/b", FILE_ATTRIBUTE_READONLY);
         SetFileAttributesA(TREE "/hid", FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM);
+#else
+        chmod(TREE "/ro", 0444);
+        chmod(TREE "/b", 0555);
+#endif
         CHECK(ck_remove_tree(TREE "/") && !ck_is_dir(TREE) && ck_is_file(KEEP "/k"));
         CHECK(ck_remove_tree(TREE) && ck_remove_tree(TREE "/no/such")); /* gone is gone */
         ck_text t = {0};
@@ -306,6 +415,7 @@ CTEST_SUITE("deleting") {
         CHECK(ck_remove_tree(TREE) && !ck_is_dir(TREE));
         ck_text_free(&t);
     }
+#ifdef _WIN32
     CTEST("names that only look like the folder above") {
         put(KEEP "/k"), put(TREE "/in/x");
         char *all = ck_full_path(TREE "/in");
@@ -364,8 +474,31 @@ CTEST_SUITE("deleting") {
         CHECK(!ck_remove_tree(KEEP "/*") && ck_is_file(KEEP "/k"));
         CHECK(ck_remove_tree(KEEP));
     }
+#else
+    CTEST("links are removed, not followed") {
+        put(KEEP "/k"), put(TREE "/a");
+        if (symlink("../keep", TREE "/link") != 0) {
+            ck_remove_tree(TREE), ck_remove_tree(KEEP);
+            printf("  skip: can't make a symbolic link\n");
+            g_ctest.test_skipped = 1;
+            break;
+        }
+        CHECK(ck_is_file(TREE "/link/k") && ck_remove_tree(TREE) && !ck_is_dir(TREE) && ck_is_file(KEEP "/k"));
+        CHECK(symlink("keep", DIR_NAME "/link") == 0);
+        CHECK(ck_remove_tree(DIR_NAME "/link") && !ck_is_dir(DIR_NAME "/link") && ck_is_file(KEEP "/k"));
+        CHECK(ck_remove_tree(KEEP));
+    }
+    CTEST("what it refuses") {
+        put(KEEP "/k");
+        static const char *no[] = {"", "/", "/a/.."};
+        for (size_t i = 0; i < sizeof no / sizeof *no; i++) CHECK(!ck_remove_tree(no[i]) && ck_starts(ck_error(), "Won't delete"));
+        CHECK(!ck_remove_tree(KEEP "/k") && ck_ends(ck_error(), ": it isn't a folder") && ck_is_file(KEEP "/k"));
+        CHECK(ck_remove_tree(KEEP));
+    }
+#endif
 }
 
+#ifdef _WIN32
 /* How many things in this drive's Recycle Bin came from path. It takes them out again for good: only those, whose
    record names exactly this path. $I... is the record (8 bytes version, size, time; 4 length; the path), $R... the thing. */
 static int in_bin(const char *path) {
@@ -446,6 +579,18 @@ CTEST_SUITE("showing in Explorer") {
         free(all), free(want);
     }
 }
+#else
+CTEST_SUITE("the Recycle Bin and showing") {
+    CTEST("recycle and show fail cleanly for missing paths") {
+        put(KEEP "/k");
+        CHECK(!ck_recycle(KEEP "/none") && ck_missing());
+        CHECK(!ck_recycle(KEEP "/k") && ck_is_file(KEEP "/k"));
+        CHECK(!ck_show_file(DIR_NAME "/none") && ck_missing());
+        CHECK(!ck_show_file(""));
+        CHECK(ck_remove_tree(DIR_NAME));
+    }
+}
+#endif
 
 CTEST_SUITE("copying a folder") {
     CTEST("with what is in it, over what is there") {
@@ -456,7 +601,11 @@ CTEST_SUITE("copying a folder") {
         CHECK(ck_copy_tree(DIR_NAME "/a", DIR_NAME "/b/"));
         CHECK(ck_file_size(DIR_NAME "/b/one.txt") == 1 && ck_file_size(DIR_NAME "/b/" ODD "/deep/two.txt") == 2);
         CHECK(ck_is_dir(DIR_NAME "/b/empty") && ck_is_file(DIR_NAME "/b/stays.txt"));
+#ifdef _WIN32
         CHECK(!ck_copy_tree(DIR_NAME "/a", DIR_NAME "/A/empty/x") && strstr(ck_error(), "that is inside it"));
+#else
+        CHECK(!ck_copy_tree(DIR_NAME "/a", DIR_NAME "/a/empty/x") && strstr(ck_error(), "that is inside it"));
+#endif
         CHECK(!ck_copy_tree(DIR_NAME "/a/", DIR_NAME "/a") && ck_copy_tree(DIR_NAME "/a", DIR_NAME "/ab"));
         CHECK(!ck_copy_tree(DIR_NAME "/none", DIR_NAME "/c") && ck_error()[0]);
         CHECK(ck_remove_tree(DIR_NAME));
@@ -465,6 +614,7 @@ CTEST_SUITE("copying a folder") {
 
 CTEST_SUITE("places") {
     CTEST("the program, the settings, the temp folder") {
+#ifdef _WIN32
         char *exe = ck_exe_folder(), *temp = ck_temp_folder(), *self = ck_join(exe, "t_ckpath.exe");
         CHECK(ck_is_file(self) && ck_is_dir(temp) && !ck_ends(temp, "\\"));
         free(exe), free(temp), free(self);
@@ -472,6 +622,32 @@ CTEST_SUITE("places") {
         GIVES(ck_settings_folder("App"), "D:\\set\xE3\x81\x82\\App");
         SetEnvironmentVariableW(L"APPDATA", NULL);
         CHECK(!ck_settings_folder("App") && ck_error()[0]);
+#else
+        char *exe = ck_exe_folder(), *temp = ck_temp_folder();
+        char *self = ck_join(exe, "t_ckpath"), *self_exe = ck_join(exe, "t_ckpath.exe");
+        CHECK((ck_is_file(self) || ck_is_file(self_exe)) && ck_is_dir(temp) && (strcmp(temp, "/") == 0 || !ck_ends(temp, "/")));
+        free(exe), free(temp), free(self), free(self_exe);
+        const char *old_home = getenv("HOME"), *old_xdg = getenv("XDG_CONFIG_HOME");
+        char *keep_home = old_home ? ck_strdup(old_home) : NULL, *keep_xdg = old_xdg ? ck_strdup(old_xdg) : NULL;
+#ifdef __APPLE__
+        setenv("HOME", "/tmp/home\xE3\x81\x82", 1);
+        GIVES(ck_settings_folder("App"), "/tmp/home\xE3\x81\x82/Library/Application Support/App");
+        unsetenv("HOME");
+        CHECK(!ck_settings_folder("App") && ck_error()[0]);
+#else
+        setenv("XDG_CONFIG_HOME", "/tmp/xdg\xE3\x81\x82", 1);
+        GIVES(ck_settings_folder("App"), "/tmp/xdg\xE3\x81\x82/App");
+        unsetenv("XDG_CONFIG_HOME");
+        setenv("HOME", "/tmp/home\xE3\x81\x82", 1);
+        GIVES(ck_settings_folder("App"), "/tmp/home\xE3\x81\x82/.config/App");
+        unsetenv("HOME");
+        CHECK(!ck_settings_folder("App") && ck_error()[0]);
+#endif
+        if (keep_home) setenv("HOME", keep_home, 1), free(keep_home);
+        else unsetenv("HOME");
+        if (keep_xdg) setenv("XDG_CONFIG_HOME", keep_xdg, 1), free(keep_xdg);
+        else unsetenv("XDG_CONFIG_HOME");
+#endif
     }
 }
 

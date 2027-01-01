@@ -17,6 +17,6 @@ void ck_log_close(void);
 void ck_log_level(ck_level least);  /* leave out everything below this; CK_INFO to begin with */
 void ck_log_stderr(bool on);        /* a copy there, without the time; on to begin with */
 /* Keeps ck_error and GetLastError as they were, so it can be called before looking at them. */
-void ck_log(ck_level level, const char *fmt, ...) __attribute__((format(gnu_printf, 2, 3)));
+void ck_log(ck_level level, const char *fmt, ...) CK_PRINTF(2, 3);
 
 #endif

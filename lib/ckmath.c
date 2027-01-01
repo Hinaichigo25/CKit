@@ -4,16 +4,47 @@
    there. Where one double is not exact enough, a number is kept as a sum of two: hi, and lo for what hi rounds off.
    No result may depend on the processor, so nothing here may be rounded differently with FMA instructions: the build
    turns off the compiler's own use of them (-ffp-contract=off), and two_prod gives the same two numbers either way. */
+#ifndef _WIN32
+#ifdef __APPLE__
+#ifndef _DARWIN_C_SOURCE
+#define _DARWIN_C_SOURCE
+#endif
+#else
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+#ifndef _DEFAULT_SOURCE
+#define _DEFAULT_SOURCE
+#endif
+#endif
+#endif
 #include "ckmath.h"
 
+#ifdef CK_X86_SIMD
 #include <immintrin.h>
+#endif
 #include <stdlib.h>
 
 #include "base.h"
 #include "ckmath_tables.h"
 
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#else
+#include <pthread.h>
+#include <stdatomic.h>
+#include <time.h>
+#include <unistd.h>
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
+#define CK_HAVE_ARC4RANDOM 1
+#elif defined(__linux__) && defined(__has_include)
+#if __has_include(<sys/random.h>)
+#include <sys/random.h>
+#define CK_HAVE_GETRANDOM 1
+#endif
+#endif
+#endif
 
 #ifdef __FAST_MATH__
 #error "ckmath.c can't be built with -ffast-math: it removes the steps that make the answers exact"
@@ -449,6 +480,7 @@ typedef struct {
    half of the time. */
 FAST both sin_cos(dd r) {
     double z = r.hi * r.hi;
+#ifdef CK_X86_SIMD
     __m128d zz = _mm_set1_pd(z), z2 = _mm_set1_pd(z * z), z4 = _mm_mul_pd(z2, z2);
 #define C(i) _mm_load_pd(SIN_COS_P[i])
 #define PAIR(i) _mm_add_pd(C(i), _mm_mul_pd(zz, C((i) + 1)))
@@ -456,6 +488,13 @@ FAST both sin_cos(dd r) {
 #undef PAIR
 #undef C
     double ps = _mm_cvtsd_f64(p), pc = _mm_cvtsd_f64(_mm_unpackhi_pd(p, p));
+#else
+    double z2 = z * z, z4 = z2 * z2;
+#define S_PAIR(i, k) (SIN_COS_P[i][k] + z * SIN_COS_P[(i) + 1][k])
+    double ps = (S_PAIR(0, 0) + z2 * S_PAIR(2, 0)) + z4 * (S_PAIR(4, 0) + z2 * SIN_COS_P[6][0]);
+    double pc = (S_PAIR(0, 1) + z2 * S_PAIR(2, 1)) + z4 * (S_PAIR(4, 1) + z2 * SIN_COS_P[6][1]);
+#undef S_PAIR
+#endif
     double half = 0.5 * z, w = 1 - half;
     return (both){r.hi, w, r.hi * z * ps + r.lo * w, ((1 - w) - half) + (z * z * pc - r.hi * r.lo)};
 }
@@ -587,7 +626,11 @@ float ck_cospif(float x) { return (float)ck_cospi((double)x); }
 /* The row of ATAN_T for an angle whose tangent is about q: one for everything below 1/16, then 8 for each doubling, and
    one from 64 on */
 FAST const double *atan_row(float q) {
+#ifdef CK_X86_SIMD
     float f = _mm_cvtss_f32(_mm_min_ss(_mm_max_ss(_mm_set_ss(q), _mm_set_ss(0x1.fp-5f)), _mm_set_ss(64)));
+#else
+    float f = q < 0x1.fp-5f ? 0x1.fp-5f : q > 64.0f ? 64.0f : q;
+#endif
     return ATAN_T[(ck_bitsf_(f) >> 20) - (ck_bitsf_(0x1.fp-5f) >> 20)];
 }
 double ck_atan(double x) {
@@ -1035,8 +1078,10 @@ bool ck_ipow(int64_t base, unsigned power, int64_t *out) {
 /* Four sums side by side: the processor adds new numbers while it still works on the last ones. l holds what was
    rounded off. */
 double ck_sum(const double *x, size_t n) {
-    __m128d s0 = _mm_setzero_pd(), s1 = s0, l0 = s0, l1 = s0;
     size_t i = 0;
+    double s[4] = {0}, l[4] = {0}, plain = 0;
+#ifdef CK_X86_SIMD
+    __m128d s0 = _mm_setzero_pd(), s1 = s0, l0 = s0, l1 = s0;
 #define ADD(s, l, v)                                                                             \
     {                                                                                            \
         __m128d a = (v), t = _mm_add_pd(s, a), d = _mm_sub_pd(t, s);                             \
@@ -1047,8 +1092,15 @@ double ck_sum(const double *x, size_t n) {
         ADD(s1, l1, _mm_loadu_pd(x + i + 2))
     }
 #undef ADD
-    double s[4], l[4], plain = 0;
     _mm_storeu_pd(s, s0), _mm_storeu_pd(s + 2, s1), _mm_storeu_pd(l, l0), _mm_storeu_pd(l + 2, l1);
+#else
+    for (; i + 4 <= n; i += 4) {
+        for (int k = 0; k < 4; k++) {
+            dd t = two_sum(s[k], x[i + (size_t)k]);
+            s[k] = t.hi, l[k] += t.lo;
+        }
+    }
+#endif
     dd r = {0, 0};
     for (int k = 0; k < 4; k++) {
         dd t = two_sum(r.hi, s[k]);
@@ -1063,6 +1115,7 @@ double ck_sum(const double *x, size_t n) {
     return ck_fabs(plain) < INF ? r.hi + r.lo : plain; /* what is rounded off next to infinity is not a number */
 }
 double ck_sumf(const float *x, size_t n) {
+#ifdef CK_X86_SIMD
     __m128d s0 = _mm_setzero_pd(), s1 = s0, s2 = s0, s3 = s0;
     size_t i = 0;
     for (; i + 8 <= n; i += 8) {
@@ -1074,11 +1127,20 @@ double ck_sumf(const float *x, size_t n) {
     double r = _mm_cvtsd_f64(t) + _mm_cvtsd_f64(_mm_unpackhi_pd(t, t));
     for (; i < n; i++) r += (double)x[i];
     return r;
+#else
+    double s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+    size_t i = 0;
+    for (; i + 4 <= n; i += 4) s0 += x[i], s1 += x[i + 1], s2 += x[i + 2], s3 += x[i + 3];
+    double r = (s0 + s1) + (s2 + s3);
+    for (; i < n; i++) r += (double)x[i];
+    return r;
+#endif
 }
 double ck_mean(const double *x, size_t n) { return n ? ck_sum(x, n) / (double)n : NOT_A_NUMBER; }
 double ck_meanf(const float *x, size_t n) { return n ? ck_sumf(x, n) / (double)n : NOT_A_NUMBER; }
 
 /* The square root of the average squared distance from the mean */
+#ifdef CK_X86_SIMD
 #define STDDEV(name, T, mean_of, TWO)                                                                        \
     double name(const T *x, size_t n) {                                                                      \
         if (!n) return NOT_A_NUMBER;                                                                         \
@@ -1099,6 +1161,24 @@ STDDEV(ck_stddev, double, ck_mean, _mm_loadu_pd)
 STDDEV(ck_stddevf, float, ck_meanf, TWO_FLOATS)
 #undef TWO_FLOATS
 #undef STDDEV
+#else
+#define STDDEV(name, T, mean_of)                                                                             \
+    double name(const T *x, size_t n) {                                                                      \
+        if (!n) return NOT_A_NUMBER;                                                                         \
+        double m = mean_of(x, n), q[4] = {0};                                                                \
+        size_t i = 0;                                                                                        \
+        for (; i + 4 <= n; i += 4)                                                                           \
+            for (int k = 0; k < 4; k++) {                                                                    \
+                double d = (double)x[i + (size_t)k] - m;                                                     \
+                q[k] += d * d;                                                                               \
+            }                                                                                                \
+        for (; i < n; i++) q[0] += ((double)x[i] - m) * ((double)x[i] - m);                                  \
+        return ck_sqrt(((q[0] + q[1]) + (q[2] + q[3])) / (double)n);                                         \
+    }
+STDDEV(ck_stddev, double, ck_mean)
+STDDEV(ck_stddevf, float, ck_meanf)
+#undef STDDEV
+#endif
 
 double ck_corr(const double *x, const double *y, size_t n) {
     if (n < 2) return NOT_A_NUMBER;
@@ -1189,6 +1269,7 @@ double ck_percentile(const double *x, size_t n, double percent) {
     return m;
 }
 /* The sums are variables of their own, not an array: the compiler would keep an array in memory, which is far slower. */
+#ifdef CK_X86_SIMD
 double ck_dot(const double *a, const double *b, size_t n) {
     __m128d s0 = _mm_setzero_pd(), s1 = s0, s2 = s0, s3 = s0;
     size_t i = 0;
@@ -1282,6 +1363,54 @@ bool ck_rangef(const float *x, size_t n, float *lo, float *hi) {
     *lo = a, *hi = b;
     return true;
 }
+#else
+double ck_dot(const double *a, const double *b, size_t n) {
+    double s0 = 0, s1 = 0, s2 = 0, s3 = 0, s4 = 0, s5 = 0, s6 = 0, s7 = 0;
+    size_t i = 0;
+    for (; i + 8 <= n; i += 8) {
+        s0 += a[i] * b[i], s1 += a[i + 1] * b[i + 1], s2 += a[i + 2] * b[i + 2], s3 += a[i + 3] * b[i + 3];
+        s4 += a[i + 4] * b[i + 4], s5 += a[i + 5] * b[i + 5], s6 += a[i + 6] * b[i + 6], s7 += a[i + 7] * b[i + 7];
+    }
+    double r = ((s0 + s2) + (s4 + s6)) + ((s1 + s3) + (s5 + s7));
+    for (; i < n; i++) r += a[i] * b[i];
+    return r;
+}
+float ck_dotf_by4_(const float *a, const float *b, size_t n) {
+    float s[16] = {0};
+    size_t i = 0;
+    for (; i + 16 <= n; i += 16)
+        for (int k = 0; k < 16; k++) s[k] += a[i + (size_t)k] * b[i + (size_t)k];
+    float t[4];
+    for (int k = 0; k < 4; k++) t[k] = (s[k] + s[k + 4]) + (s[k + 8] + s[k + 12]);
+    float r = (t[0] + t[2]) + (t[1] + t[3]);
+    for (; i < n; i++) r += a[i] * b[i];
+    return r;
+}
+float ck_dotf(const float *a, const float *b, size_t n) { return ck_dotf_by4_(a, b, n); }
+void ck_to_bytesf(const float *x, uint8_t *out, size_t n) {
+    for (size_t i = 0; i < n; i++) out[i] = ck_to_bytef(x[i]);
+}
+bool ck_range(const double *x, size_t n, double *lo, double *hi) {
+    double a = INF, b = -INF;
+    for (size_t i = 0; i < n; i++) {
+        if (x[i] < a) a = x[i];
+        if (x[i] > b) b = x[i];
+    }
+    if (a > b) return false;
+    *lo = a, *hi = b;
+    return true;
+}
+bool ck_rangef(const float *x, size_t n, float *lo, float *hi) {
+    float a = INF_F, b = -INF_F;
+    for (size_t i = 0; i < n; i++) {
+        if (x[i] < a) a = x[i];
+        if (x[i] > b) b = x[i];
+    }
+    if (a > b) return false;
+    *lo = a, *hi = b;
+    return true;
+}
+#endif
 
 /* ---- Random numbers: xoshiro256++ by David Blackman and Sebastiano Vigna, started by Vigna's splitmix64. Both are in
    the public domain. ---- */
@@ -1299,6 +1428,7 @@ ck_rand ck_rand_seed(uint64_t seed) {
     return r;
 }
 ck_rand ck_rand_any(void) {
+#ifdef _WIN32
     static volatile LONG64 calls;
     LARGE_INTEGER t;
     FILETIME now;
@@ -1307,6 +1437,22 @@ ck_rand ck_rand_any(void) {
     uint64_t s = (uint64_t)t.QuadPart ^ ((uint64_t)now.dwHighDateTime << 32 | now.dwLowDateTime) * 0xd6e8feb86659fd93u;
     s ^= ((uint64_t)GetCurrentProcessId() << 32 | GetCurrentThreadId()) * 0xa0761d6478bd642fu;
     return ck_rand_seed(s + (uint64_t)InterlockedIncrement64(&calls) * 0xe7037ed1a0b428dbu);
+#else
+    static atomic_uint_fast64_t calls;
+    uint64_t s = 0;
+#ifdef CK_HAVE_ARC4RANDOM
+    arc4random_buf(&s, sizeof s);
+#elif defined(CK_HAVE_GETRANDOM)
+    if (getrandom(&s, sizeof s, 0) != (ssize_t)sizeof s) s = 0;
+#endif
+    struct timespec mono = {0}, real = {0};
+    clock_gettime(CLOCK_MONOTONIC, &mono);
+    clock_gettime(CLOCK_REALTIME, &real);
+    s ^= ((uint64_t)mono.tv_sec * 1000000000ull + (uint64_t)mono.tv_nsec) * 0xd6e8feb86659fd93u;
+    s ^= ((uint64_t)real.tv_sec * 1000000000ull + (uint64_t)real.tv_nsec) * 0x9e3779b97f4a7c15u;
+    s ^= ((uint64_t)(unsigned long)getpid() << 32 ^ (uintptr_t)pthread_self()) * 0xa0761d6478bd642fu;
+    return ck_rand_seed(s + (uint64_t)(atomic_fetch_add(&calls, 1) + 1) * 0xe7037ed1a0b428dbu);
+#endif
 }
 uint64_t ck_rand_next(ck_rand *r) {
     uint64_t *s = r->s, out = turn(s[0] + s[3], 23) + s[0], t = s[1] << 17;

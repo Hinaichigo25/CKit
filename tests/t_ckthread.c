@@ -8,12 +8,17 @@
 /* ---- threads ---- */
 typedef struct { atomic_int steps; unsigned short x87; double wait; char deep; } job;
 
+#if defined(__x86_64__) || defined(__i386__)
 static unsigned short x87_get(void) {
     unsigned short w;
     __asm__ volatile("fnstcw %0" : "=m"(w));
     return w;
 }
 static void x87_set(unsigned short w) { __asm__ volatile("fldcw %0" : : "m"(w)); }
+#else
+static unsigned short x87_get(void) { return 0; }
+static void x87_set(unsigned short w) { (void)w; }
+#endif
 
 static void work(void *ctx) {
     job *j = ctx;
@@ -47,6 +52,7 @@ CTEST_SUITE("threads") {
         CHECK(ck_seconds() - a < 1);
         ck_thread_join(t);
     }
+#if defined(__x86_64__) || defined(__i386__)
     CTEST("it computes with the precision of the thread that started it") {
         unsigned short mine = x87_get();
         job a = {0}, b = {0};
@@ -57,6 +63,7 @@ CTEST_SUITE("threads") {
         x87_set(mine);
         CHECK((a.x87 & 0x0300) == 0x0300 && (b.x87 & 0x0300) == 0x0200);
     }
+#endif
     CTEST("a larger stack when asked for") {
         job j = {0};
         ck_thread_join(ck_thread_start(deep, &j, 8 << 20));

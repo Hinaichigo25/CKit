@@ -2,7 +2,6 @@
 #include "cklinalg.h"
 
 #include <float.h>
-#include <immintrin.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -10,6 +9,9 @@
 #include "ckmath.h"
 #include "ckparallel.h"
 #include "ckvec.h"
+#ifdef CK_X86_SIMD
+#include <immintrin.h>
+#endif
 
 static size_t least(size_t a, size_t b) { return a < b ? a : b; }
 
@@ -17,7 +19,13 @@ static size_t least(size_t a, size_t b) { return a < b ? a : b; }
 void ck_mat_plain_(bool on);
 static bool plain_only;
 void ck_mat_plain_(bool on) { plain_only = on; }
-bool ck_mat_fast(void) { return !plain_only && __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma"); }
+bool ck_mat_fast(void) {
+#ifdef CK_X86_SIMD
+    return !plain_only && __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma");
+#else
+    return false;
+#endif
+}
 
 /* ---------------------------------------------------------------- products
 
@@ -46,6 +54,7 @@ static void add_plain(const mul_ctx32 *g, size_t lo, size_t hi, size_t from) {
    while a thread's rows go by: without them, a long inner dimension reads all of b from memory for every 4 rows. */
 enum { KC = 256, NC = 256 };
 
+#ifdef CK_X86_SIMD
 /* c[i..i+4, j0..j1) += a[i..i+4, p0..p1) . b[p0..p1, j0..j1), 16 columns at a time: b is read once for the four. */
 __attribute__((target("avx2,fma"))) static void add_rows4(const mul_ctx32 *g, size_t i, size_t j0, size_t j1,
                                                           size_t p0, size_t p1) {
@@ -98,10 +107,12 @@ __attribute__((target("avx2,fma"))) static void add_row1(const mul_ctx32 *g, siz
         _mm256_storeu_ps(c + 8, _mm256_add_ps(_mm256_loadu_ps(c + 8), c1));
     }
 }
+#endif
 
 /* Each element of c gets its KC-long partial sums in order of p, whoever does its rows. */
 static void add_work(void *ctx, size_t lo, size_t hi) {
     const mul_ctx32 *g = ctx;
+#ifdef CK_X86_SIMD
     size_t end = g->simd ? g->n & ~(size_t)15 : 0;
     for (size_t p0 = 0; p0 < g->k && end; p0 += KC) {
         size_t p1 = least(p0 + KC, g->k);
@@ -112,6 +123,9 @@ static void add_work(void *ctx, size_t lo, size_t hi) {
         }
     }
     if (end < g->n) add_plain(g, lo, hi, end);
+#else
+    add_plain(g, lo, hi, 0);
+#endif
 }
 
 void ck_mat_add(const float *a, const float *b, float *c, size_t m, size_t k, size_t n) {
@@ -189,6 +203,7 @@ void ck_panels_free(ck_panels *p) {
 typedef void tile_fn(const float *const a[MR], const float *b, size_t kb, float *c, size_t ldc, bool first);
 
 /* 12 sums of 8 in registers: per step, two loads of b, six broadcasts of a, twelve FMAs. */
+#ifdef CK_X86_SIMD
 __attribute__((target("avx2,fma"))) static void tile_fma(const float *const a[MR], const float *b, size_t kb, float *c,
                                                         size_t ldc, bool first) {
     const float *a0 = a[0], *a1 = a[1], *a2 = a[2], *a3 = a[3], *a4 = a[4], *a5 = a[5];
@@ -246,6 +261,23 @@ static void tile_plain(const float *const a[MR], const float *b, size_t kb, floa
             }
     }
 }
+#else
+static void tile_plain(const float *const a[MR], const float *b, size_t kb, float *c, size_t ldc, bool first) {
+    float s[MR][PW];
+    memset(s, 0, sizeof s);
+    for (size_t o = 0; o < kb * PW; o += PW)
+        for (int r = 0; r < MR; r++) {
+            float v = a[r][o];
+            for (int j = 0; j < PW; j++) s[r][j] += v * b[o + (size_t)j];
+        }
+    for (int r = 0; r < MR; r++) {
+        float *row = c + (size_t)r * ldc;
+        if (first) memcpy(row, s[r], PW * sizeof *row);
+        else
+            for (int j = 0; j < PW; j++) row[j] += s[r][j];
+    }
+}
+#endif
 
 /* Stretch by stretch (as numpy adds them); within one, panel by panel of b (its 16 x kb values stay in L1) against
    every 6 rows of a (whose ni x kb values stay in L2). A tile past the edges goes through `edge`. */
@@ -257,7 +289,11 @@ void ck_panels_dot(const ck_panels *a, size_t i0, size_t ni, const ck_panels *b,
         for (size_t i = 0; i < ni; i++) memset(c + i * ldc, 0, nj * sizeof *c);
         return;
     }
+#ifdef CK_X86_SIMD
     tile_fn *tile = ck_mat_fast() ? tile_fma : tile_plain;
+#else
+    tile_fn *tile = tile_plain;
+#endif
     float edge[MR * PW] = {0};
     size_t g0 = j0 / PW, g1 = (j0 + nj + PW - 1) / PW;
     for (size_t p0 = 0, kb; p0 < k; p0 += kb) {
