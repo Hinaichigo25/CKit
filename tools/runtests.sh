@@ -118,13 +118,11 @@ fi
 
 CFG_LOG="$ROOT/$LOG_REL/_cmake_configure.log"
 if [[ ! -f "$BUILD_DIR/CMakeCache.txt" ]]; then
-    GEN_ARGS=()
+    CFG_CMD=(cmake -S "$ROOT" -B "$BUILD_DIR")
     if command -v ninja >/dev/null 2>&1; then
-        GEN_ARGS=(-G Ninja)
+        CFG_CMD+=(-G Ninja)
     fi
-    CFG_CMD=(
-        cmake -S "$ROOT" -B "$BUILD_DIR"
-        "${GEN_ARGS[@]}"
+    CFG_CMD+=(
         "-DCMAKE_BUILD_TYPE=$BUILD_TYPE"
         "-DCKIT_BUILD_NEONSTYLE=OFF"
         "-DCKIT_TEST_BIN_DIR=$ROOT/$BIN_REL"
@@ -323,15 +321,17 @@ for s in "${SELECTED[@]}"; do
     fi
 done
 
-for s in "${FAILED_SUITES[@]}"; do
-    echo ""
-    echo "==== $s FAILED ($LOG_REL/$s.log)"
-    grep -vE '^[[:space:]]*\[OK\]' "$ROOT/$LOG_REL/$s.log" 2>/dev/null | tail -n 60 || true
-    if [[ -s "$ROOT/$LOG_REL/$s.err.log" ]]; then
-        echo "---- stderr ($LOG_REL/$s.err.log):"
-        tail -n 40 "$ROOT/$LOG_REL/$s.err.log"
-    fi
-done
+if [[ ${#FAILED_SUITES[@]} -gt 0 ]]; then
+    for s in "${FAILED_SUITES[@]}"; do
+        echo ""
+        echo "==== $s FAILED ($LOG_REL/$s.log)"
+        grep -vE '^[[:space:]]*\[OK\]' "$ROOT/$LOG_REL/$s.log" 2>/dev/null | tail -n 60 || true
+        if [[ -s "$ROOT/$LOG_REL/$s.err.log" ]]; then
+            echo "---- stderr ($LOG_REL/$s.err.log):"
+            tail -n 40 "$ROOT/$LOG_REL/$s.err.log"
+        fi
+    done
+fi
 
 if [[ -n "$WARNINGS" ]]; then
     echo ""
