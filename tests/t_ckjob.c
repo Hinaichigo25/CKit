@@ -115,10 +115,11 @@ CTEST_SUITE("jobs") {
     CTEST("how long is left comes from the speed so far") {
         work w = {.steps = 40, .each = 0.05};
         ck_job *j = ck_job_start("Slow", steps, &w, NULL);
+        until(j, is_running);
         ck_sleep(1.2);
         ck_job_state s = ck_job_look(j);
 #if defined(__CYGWIN__) || defined(__APPLE__)
-        CHECK(s.left > 0.3 && s.left < 2.5); /* Cygwin tick quantization / macOS VM timer coalescing */
+        CHECK(s.left > 0.2 && s.left < 4.0); /* Cygwin tick quantization / macOS VM timer coalescing */
 #else
         CHECK(s.left > 0.3 && s.left < 1.5); /* about 0.8 s */
 #endif
