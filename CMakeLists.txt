@@ -227,6 +227,30 @@ add_library(ckit_tokens STATIC
 add_library(ckit::tokens ALIAS ckit_tokens)
 target_link_libraries(ckit_tokens PUBLIC ckit_base PRIVATE ckit_json)
 
+# ---- ckit::game (pure C23, cross-platform): renderer-agnostic 2D/3D game utilities toolbox ----
+add_library(ckit_game STATIC
+    "${CMAKE_CURRENT_LIST_DIR}/lib/ckgame.h"
+    "${CMAKE_CURRENT_LIST_DIR}/lib/ckgame/ckg_math.h"
+    "${CMAKE_CURRENT_LIST_DIR}/lib/ckgame/ckg_math.c"
+    "${CMAKE_CURRENT_LIST_DIR}/lib/ckgame/ckg_col.h"
+    "${CMAKE_CURRENT_LIST_DIR}/lib/ckgame/ckg_col.c"
+    "${CMAKE_CURRENT_LIST_DIR}/lib/ckgame/ckg_time.h"
+    "${CMAKE_CURRENT_LIST_DIR}/lib/ckgame/ckg_time.c"
+    "${CMAKE_CURRENT_LIST_DIR}/lib/ckgame/ckg_input.h"
+    "${CMAKE_CURRENT_LIST_DIR}/lib/ckgame/ckg_input.c"
+    "${CMAKE_CURRENT_LIST_DIR}/lib/ckgame/ckg_data.h"
+    "${CMAKE_CURRENT_LIST_DIR}/lib/ckgame/ckg_data.c"
+)
+add_library(ckit::game ALIAS ckit_game)
+target_link_libraries(ckit_game PUBLIC ckit_base)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    set_source_files_properties(
+        "${CMAKE_CURRENT_LIST_DIR}/lib/ckgame/ckg_math.c"
+        "${CMAKE_CURRENT_LIST_DIR}/lib/ckgame/ckg_data.c"
+        PROPERTIES COMPILE_OPTIONS "${_ckit_fp_flags}"
+    )
+endif()
+
 # ---- Windows-only modules (WinHTTP, DPAPI, WIC, Media Foundation, WASAPI, WinSock, DbgHelp, ONNX DLL, Qt neonstyle) ----
 if(WIN32)
     # ---- ckit::serve (pure C): a web server only this PC can reach, for a page of the app or a sign-in's answer ----
@@ -507,6 +531,12 @@ if(CKIT_BUILD_TESTS)
     add_executable(t_pyjson "${CMAKE_CURRENT_LIST_DIR}/tests/t_pyjson.c")
     target_link_libraries(t_pyjson PRIVATE ckit::pyjson)
     _ckit_register_test(t_pyjson)
+
+    foreach(_t t_ckgame_math t_ckgame_col t_ckgame_time t_ckgame_input t_ckgame_data)
+        add_executable(${_t} "${CMAKE_CURRENT_LIST_DIR}/tests/${_t}.c")
+        target_link_libraries(${_t} PRIVATE ckit::game)
+        _ckit_register_test(${_t})
+    endforeach()
 
     if(TARGET ckit_sql)
         add_executable(t_cksql "${CMAKE_CURRENT_LIST_DIR}/tests/t_cksql.c")

@@ -77,6 +77,11 @@ DEFAULT_SUITES=(
     t_ckargs
     t_ckconfig
     t_ckcsv
+    t_ckgame_col
+    t_ckgame_data
+    t_ckgame_input
+    t_ckgame_math
+    t_ckgame_time
     t_ckhash
     t_ckjob
     t_ckjson

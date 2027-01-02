@@ -100,6 +100,14 @@ The same target has more, each with a header of its own:
 | `ckwatch.h` | `ck_watch_open`, `ck_watch_next`: what was added, changed, removed or moved in a folder, as it happens and without scanning. A save in several steps comes out as one change |
 | `ckmath.h` | All of `math.h` (`ck_sin`, `ck_powf`, ...; `log` is `ck_ln`) with the same answers on every PC, then `ck_lerp`, `ck_clamp`, `ck_remap`, easing, angles, whole numbers, numbers to color bytes, sums and averages, `ck_median` and `ck_percentile`, `ck_corr` and `ck_rank_corr` (how much two lists go up and down together), random numbers (seeded, with `ck_rand_shuffle`, `ck_rand_order`, `ck_rand_some`) |
 
+**`game`** (`lib/ckgame.h` + `lib/ckgame/`, target `ckit::game`): a pure-C23, cross-platform, renderer-agnostic toolbox for
+2D and 3D games built on `ckit::base`. Include `ckgame.h` for everything or individual headers under `ckgame/`:
+`ckg_math.h` (`ck_v2`/`v3`/`v4`, `ck_iv2`/`iv3`, column-major `ck_m4`, `ck_quat`, `ck_color` with HSV/HSL/sRGB/hex),
+`ckg_col.h` (2D/3D shapes, overlap & MTV, raycasts, swept 2D AABB, 2D spatial hash grid),
+`ckg_time.h` (fixed-timestep `ck_loop` with hitstop, `ck_timer`, 30 Penner easings, damped springs, 2D & 3D cameras with
+trauma shake), `ckg_input.h` (button edges, coyote time, action buffer, stick deadzones, virtual axes), and `ckg_data.h`
+(generational `ck_pool`, `ck_weighted`, `ck_bag`, reusable 2D grid `ck_astar`, deterministic 2D/3D gradient noise & fBm).
+
 **`settings`** (`lib/cksettings.h`, target `ckit::settings`): an app's settings in one JSON file. Reading takes a value for when
 the file has none; saving writes only when something changed, only what changed, into the file as it is at that moment (so two
 windows don't undo each other), and keeps what the app never asked for. `ck_settings_list_add` and `_remove`
